@@ -1,41 +1,104 @@
-This is a Kotlin Multiplatform project targeting Android, Web, Desktop (JVM).
+# Hatsunemify
 
-* [/shared](./shared/src) is for code that will be shared across your Compose Multiplatform applications.
-  It contains several subfolders:
-  - [commonMain](./shared/src/commonMain/kotlin) is for code that’s common for all targets.
-  - Other folders are for Kotlin code that will be compiled for only the platform indicated in the folder name.
-    For example, if you want to use Apple’s CoreCrypto for the iOS part of your Kotlin app,
-    the [iosMain](./shared/src/iosMain/kotlin) folder would be the right place for such calls.
-    Similarly, if you want to edit the Desktop (JVM) specific part, the [jvmMain](./shared/src/jvmMain/kotlin)
-    folder is the appropriate location.
+(简体中文 / [English](README_en.md))
 
-### Running the apps
+## 概述
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands and options:
+**Hatsunemify** 是一个基于 Kotlin Multiplatform（KMP）与 Compose Multiplatform 构建的跨平台像素变形应用，灵感与核心算法源自 [obamify](https://github.com/Spu7Nix/obamify)。它可以将任意输入图片通过像素最优/启发式重排与基于跳洪算法（JFA）的 Voronoi 流体粒子模拟，平滑变形为初音未来（Hatsune Miku）或任意自定义目标图像。
 
-- Android app: `./gradlew :androidApp:assembleDebug`
-- Desktop app:
-  - Hot reload: `./gradlew :desktopApp:hotRun --auto`
-  - Standard run: `./gradlew :desktopApp:run`
-- Web app:
-  - Wasm target (faster, modern browsers): `./gradlew :webApp:wasmJsBrowserDevelopmentRun`
-  - JS target (slower, supports older browsers): `./gradlew :webApp:jsBrowserDevelopmentRun`
+|  平台   |     目标架构 / 运行环境     |
+|:-------:|:---------------------------:|
+| Windows |      JVM (x64 / arm64)      |
+|  Linux  |      JVM (x64 / arm64)      |
+|  macOS  | JVM (Apple Silicon / Intel) |
+| Android |           API 33+           |
+|   Web   |   WebAssembly (`wasmJs`)    |
 
-### Running tests
+## 功能特性
 
-Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
+- 像素重排匹配算法（启发式交换 / 最优匹配）
+- 粒子流体物理模拟与正反向变形动画播放
+- GPU Voronoi 跳洪算法（JFA）实时渲染（计划基于 WebGPU / `wgpu4k`）
+- 自定义源图与目标图、方形裁剪缩放及权重控制
 
-- Android tests: `./gradlew :shared:testAndroidHostTest`
-- Desktop tests: `./gradlew :shared:jvmTest`
-- Web tests:
-  - Wasm target: `./gradlew :shared:wasmJsTest`
-  - JS target: `./gradlew :shared:jsTest`
+### 计划功能
+
+详细开发进度与技术选型见 [TODO.md](TODO.md)：
+
+- 替换默认目标图与像素权重图为 Hatsune Miku 主题资源并生成内置预设
+- Web 端独立 Web Worker 后台计算，避免阻塞浏览器主线程
+- 离屏渲染双缓冲异步回读（及双 Canvas 零拷贝方案）
+- 多端图片选择、缩放解码与 GIF 动图录制导出
+
+## 项目结构
+
+这是一个面向 Android、Web、Desktop（JVM）的 Kotlin Multiplatform 项目：
+
+- [`/shared`](./shared/src)：各平台共享的业务逻辑、核心算法与 Compose Multiplatform UI
+  - [`commonMain`](./shared/src/commonMain/kotlin)：全平台通用代码
+  - [`androidMain`](./shared/src/androidMain/kotlin)：Android 平台实现
+  - [`jvmMain`](./shared/src/jvmMain/kotlin)：Desktop（JVM）平台实现
+  - [`wasmJsMain`](./shared/src/wasmJsMain/kotlin)：Web 平台实现
+- [`/androidApp`](./androidApp)：Android 应用入口
+- [`/desktopApp`](./desktopApp)：Desktop（JVM）应用入口
+- [`/webApp`](./webApp)：Web 应用入口（Wasm）
+
+## 如何运行
+
+可以使用 IDE 工具栏中的运行配置，或直接在终端执行以下命令：
+
+### 构建并运行 Android 应用
+
+- macOS / Linux
+  ```shell
+  ./gradlew :androidApp:assembleDebug
+  ```
+- Windows
+  ```shell
+  .\gradlew.bat :androidApp:assembleDebug
+  ```
+
+### 构建并运行 Desktop（JVM）应用
+
+- macOS / Linux
+  ```shell
+  ./gradlew :desktopApp:run
+  ```
+  （热重载模式：`./gradlew :desktopApp:hotRun --auto`）
+- Windows
+  ```shell
+  .\gradlew.bat :desktopApp:run
+  ```
+  （热重载模式：`.\gradlew.bat :desktopApp:hotRun --auto`）
+
+### 构建并运行 Web 应用
+
+- macOS / Linux
+  ```shell
+  ./gradlew :webApp:wasmJsBrowserDevelopmentRun
+  ```
+- Windows
+  ```shell
+  .\gradlew.bat :webApp:wasmJsBrowserDevelopmentRun
+  ```
+
+## 运行测试
+
+- Android 单元测试：
+  ```shell
+  ./gradlew :shared:testAndroidHostTest
+  ```
+- Desktop 单元测试：
+  ```shell
+  ./gradlew :shared:jvmTest
+  ```
+- Web 测试：
+  ```shell
+  ./gradlew :shared:wasmJsTest
+  ```
 
 ---
 
-Learn more about [Kotlin Multiplatform](https://www.jetbrains.com.cn/en-us/help/kotlin-multiplatform-dev/get-started.html),
-[Compose Multiplatform](https://kotlinlang.org/compose-multiplatform/),
-[Kotlin/Wasm](https://kotl.in/wasm/)…
+了解更多关于 [Kotlin Multiplatform](https://www.jetbrains.com/zh-cn/help/kotlin-multiplatform-dev/get-started.html)、[Compose Multiplatform](https://kotlinlang.org/compose-multiplatform/) 与 [Kotlin/Wasm](https://kotl.in/wasm/) 的信息。
 
-We would appreciate your feedback on Compose/Web and Kotlin/Wasm in the public Slack channel [#compose-web](https://slack-chats.kotlinlang.org/c/compose-web).
-If you face any issues, please report them on [YouTrack](https://youtrack.jetbrains.com/newIssue?project=CMP).
+如在使用 Compose Multiplatform 或 Kotlin/Wasm 时遇到框架问题，可在 [YouTrack](https://youtrack.jetbrains.com/newIssue?project=CMP) 反馈。
