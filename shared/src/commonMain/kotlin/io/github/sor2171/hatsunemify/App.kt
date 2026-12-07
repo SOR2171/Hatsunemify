@@ -27,14 +27,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -46,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import io.github.sor2171.hatsunemify.algo.ProgressMessage
 import io.github.sor2171.hatsunemify.gpu.FrameMetrics
 import io.github.sor2171.hatsunemify.gpu.MutableRgbaImageBitmap
 import io.github.sor2171.hatsunemify.gpu.VoronoiRenderConfig
@@ -53,8 +58,16 @@ import io.github.sor2171.hatsunemify.gpu.createGpuDispatcher
 import io.github.sor2171.hatsunemify.gpu.createWgpuVoronoiRenderer
 import io.github.sor2171.hatsunemify.gpu.supportsPipelinedAsyncReadback
 import io.github.sor2171.hatsunemify.model.Preset
+import io.github.sor2171.hatsunemify.model.RgbImage
+import io.github.sor2171.hatsunemify.model.SavedPreset
+import io.github.sor2171.hatsunemify.model.WeightMap
+import io.github.sor2171.hatsunemify.platform.PresetSummary
+import io.github.sor2171.hatsunemify.platform.computeMorphFlow
+import io.github.sor2171.hatsunemify.platform.rememberPresetStorage
 import io.github.sor2171.hatsunemify.resources.DefaultAssets
 import io.github.sor2171.hatsunemify.sim.MorphSim
+import io.github.sor2171.hatsunemify.ui.GenerationSettingsDialog
+import io.github.sor2171.hatsunemify.ui.MorphProgressDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +79,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlin.time.TimeSource
 
 @Composable
@@ -79,6 +93,8 @@ fun App() {
         val gpuScope = remember(gpuDispatcher) {
             CoroutineScope(SupervisorJob() + gpuDispatcher)
         }
+        val uiScope = rememberCoroutineScope()
+        val presetStorage = rememberPresetStorage()
         val mutableBitmap = remember(renderConfig) {
             MutableRgbaImageBitmap(renderConfig.width, renderConfig.height)
         }
@@ -86,11 +102,15 @@ fun App() {
             ByteArray(renderConfig.totalBytes)
         }
         val presetCache = remember { mutableStateMapOf<String, Preset>() }
+        val builtInSummaries = remember {
+            DefaultAssets.BUILT_IN_PRESET_NAMES.map { name ->
+                PresetSummary(id = name, name = name, isBuiltIn = true)
+            }
+        }
 
         var initState by remember { mutableStateOf<RendererInitState>(RendererInitializing) }
-        var selectedPresetName by remember {
-            mutableStateOf(DefaultAssets.BUILT_IN_PRESET_NAMES.first())
-        }
+        var customPresets by remember { mutableStateOf<List<PresetSummary>>(emptyList()) }
+        var selectedSummary by remember { mutableStateOf(builtInSummaries.first()) }
         var sim by remember { mutableStateOf<MorphSim?>(null) }
         var isPlaying by remember { mutableStateOf(true) }
         var reversed by remember { mutableStateOf(false) }
@@ -99,6 +119,20 @@ fun App() {
         var presetLoading by remember { mutableStateOf(false) }
         var telemetryText by remember { mutableStateOf("Initializing WebGPU JFA renderer...") }
         var renderJob by remember { mutableStateOf<Job?>(null) }
+
+        var defaultTarget by remember { mutableStateOf<RgbImage?>(null) }
+        var defaultWeights by remember { mutableStateOf<WeightMap?>(null) }
+        var showSettingsDialog by remember { mutableStateOf(false) }
+        var generationJob by remember { mutableStateOf<Job?>(null) }
+        var generatingName by remember { mutableStateOf("") }
+        var generationProgress by remember { mutableFloatStateOf(0f) }
+        var generationPreview by remember { mutableStateOf<RgbImage?>(null) }
+        var errorBanner by remember { mutableStateOf<String?>(null) }
+        var customIdCounter by remember { mutableIntStateOf(0) }
+
+        val allPresetSummaries = remember(builtInSummaries, customPresets) {
+            builtInSummaries + customPresets
+        }
 
         val disposedRef = remember { booleanArrayOf(false) }
         val posSnapshotPool = remember { ArrayDeque<FloatArray>(4) }
@@ -125,6 +159,31 @@ fun App() {
             }
         }
 
+        // Load saved custom preset summaries on startup
+        LaunchedEffect(presetStorage) {
+            runCatching {
+                presetStorage.listCustomPresets()
+            }.onSuccess { loaded ->
+                customPresets = loaded
+            }.onFailure { err ->
+                errorBanner = "Failed to load saved presets: ${err.message ?: err::class.simpleName}"
+            }
+        }
+
+        // Lazily load default target & weights when settings dialog opens
+        LaunchedEffect(showSettingsDialog) {
+            if (showSettingsDialog && (defaultTarget == null || defaultWeights == null)) {
+                runCatching {
+                    val target = defaultTarget ?: DefaultAssets.loadDefaultTarget()
+                    val weights = defaultWeights ?: DefaultAssets.loadDefaultWeights()
+                    defaultTarget = target
+                    defaultWeights = weights
+                }.onFailure { err ->
+                    errorBanner = "Failed to load default target: ${err.message ?: err::class.simpleName}"
+                }
+            }
+        }
+
         // Initialize headless WebGPU Voronoi renderer once on gpuDispatcher
         LaunchedEffect(renderConfig) {
             try {
@@ -147,10 +206,11 @@ fun App() {
             }
         }
 
-        // Cancel active GPU work before closing renderer & bitmap
+        // Cancel active GPU & morph compute work before closing renderer & bitmap
         DisposableEffect(Unit) {
             onDispose {
                 disposedRef[0] = true
+                generationJob?.cancel()
                 val currentJob = renderJob
                 val activeRenderer = (initState as? RendererReady)?.renderer
                 CoroutineScope(gpuDispatcher).launch {
@@ -163,14 +223,21 @@ fun App() {
         }
 
         // Lazy single-preset loading: only decode and upload the selected preset
-        LaunchedEffect(initState, selectedPresetName) {
+        LaunchedEffect(initState, selectedSummary) {
             val ready = initState as? RendererReady ?: return@LaunchedEffect
             presetLoading = true
             try {
-                val preset = presetCache[selectedPresetName]
-                    ?: DefaultAssets.loadBuiltInPreset(selectedPresetName).also { loaded ->
-                        presetCache[selectedPresetName] = loaded
+                val key = selectedSummary.cacheKey()
+                val preset = presetCache[key] ?: run {
+                    val loaded = if (selectedSummary.isBuiltIn) {
+                        DefaultAssets.loadBuiltInPreset(selectedSummary.id)
+                    } else {
+                        presetStorage.loadCustomPreset(selectedSummary.id)?.preset
+                            ?: error("Saved preset '${selectedSummary.name}' could not be loaded.")
                     }
+                    presetCache[key] = loaded
+                    loaded
+                }
                 val newSim = MorphSim.fromPreset(preset)
                 if (reversed) {
                     newSim.preparePlay(reverse = true)
@@ -184,6 +251,7 @@ fun App() {
                 throw ce
             } catch (t: Throwable) {
                 telemetryText = "Preset load failed: ${t.message ?: t::class.simpleName}"
+                errorBanner = telemetryText
             } finally {
                 presetLoading = false
             }
@@ -348,33 +416,106 @@ fun App() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Hatsunemify",
-                    style = MaterialTheme.typography.headlineSmall,
-                )
+                // Top bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Hatsunemify",
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(
+                            onClick = { showSettingsDialog = true },
+                            enabled = generationJob == null,
+                        ) {
+                            Text("+ New Morph")
+                        }
+                        OutlinedButton(
+                            onClick = {},
+                            enabled = false,
+                        ) {
+                            Text("Save GIF (M4)")
+                        }
+                        if (!selectedSummary.isBuiltIn) {
+                            OutlinedButton(
+                                onClick = {
+                                    val toDelete = selectedSummary
+                                    uiScope.launch {
+                                        runCatching {
+                                            presetStorage.deleteCustomPreset(toDelete.id)
+                                            presetCache.remove(toDelete.cacheKey())
+                                            customPresets = customPresets.filterNot { it.id == toDelete.id }
+                                            selectedSummary = builtInSummaries.first()
+                                        }.onFailure { err ->
+                                            errorBanner = "Delete failed: ${err.message ?: err::class.simpleName}"
+                                        }
+                                    }
+                                },
+                                enabled = !presetLoading && generationJob == null,
+                            ) {
+                                Text("Delete")
+                            }
+                        }
+                    }
+                }
 
-                // Preset selector row (lazy loads selected preset on demand)
+                if (errorBanner != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = errorBanner!!,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { errorBanner = null }) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+
+                // Preset selector row (built-ins + saved custom presets, lazy loaded on demand)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
-                    for (presetName in DefaultAssets.BUILT_IN_PRESET_NAMES) {
-                        val selected = presetName == selectedPresetName
+                    for (summary in allPresetSummaries) {
+                        val selected = summary == selectedSummary
+                        val enabled = !presetLoading && generationJob == null
                         if (selected) {
                             Button(
                                 onClick = {},
-                                enabled = !presetLoading,
+                                enabled = enabled,
                             ) {
-                                Text(presetName)
+                                Text(summary.name)
                             }
                         } else {
                             OutlinedButton(
-                                onClick = { selectedPresetName = presetName },
-                                enabled = !presetLoading,
+                                onClick = { selectedSummary = summary },
+                                enabled = enabled,
                             ) {
-                                Text(presetName)
+                                Text(summary.name)
                             }
                         }
                     }
@@ -502,8 +643,82 @@ fun App() {
                 Spacer(modifier = Modifier.height(4.dp))
             }
         }
+
+        if (showSettingsDialog) {
+            GenerationSettingsDialog(
+                defaultTarget = defaultTarget,
+                onDismiss = { showSettingsDialog = false },
+                onGenerate = { sourceImage, settings ->
+                    showSettingsDialog = false
+                    generatingName = settings.name
+                    generationProgress = 0f
+                    generationPreview = null
+                    errorBanner = null
+
+                    generationJob = uiScope.launch {
+                        try {
+                            val dTarget = defaultTarget ?: DefaultAssets.loadDefaultTarget().also {
+                                defaultTarget = it
+                            }
+                            val dWeights = defaultWeights ?: DefaultAssets.loadDefaultWeights().also {
+                                defaultWeights = it
+                            }
+                            val resolved = withContext(Dispatchers.Default) {
+                                settings.resolveImages(sourceImage, dTarget, dWeights)
+                            }
+                            computeMorphFlow(resolved, settings).collect { msg ->
+                                when (msg) {
+                                    is ProgressMessage.Progress -> {
+                                        generationProgress = msg.fraction
+                                    }
+                                    is ProgressMessage.Preview -> {
+                                        generationPreview = RgbImage(msg.width, msg.height, msg.rgb)
+                                    }
+                                    is ProgressMessage.Done -> {
+                                        val newId = "morph_${++customIdCounter}_${Random.nextInt(100000, 999999)}"
+                                        val saved = SavedPreset(id = newId, preset = msg.preset)
+                                        presetStorage.saveCustomPreset(saved)
+                                        val summary = PresetSummary(
+                                            id = newId,
+                                            name = msg.preset.inner.name,
+                                            isBuiltIn = false,
+                                        )
+                                        presetCache[summary.cacheKey()] = msg.preset
+                                        customPresets = listOf(summary) + customPresets.filterNot { it.id == newId }
+                                        isPlaying = true
+                                        selectedSummary = summary
+                                    }
+                                    ProgressMessage.Cancelled -> Unit
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            errorBanner = "Morph generation failed: ${t.message ?: t::class.simpleName}"
+                        } finally {
+                            generationJob = null
+                            generationPreview = null
+                        }
+                    }
+                },
+            )
+        }
+
+        if (generationJob != null) {
+            MorphProgressDialog(
+                presetName = generatingName,
+                progressFraction = generationProgress,
+                previewImage = generationPreview,
+                onCancel = {
+                    generationJob?.cancel()
+                },
+            )
+        }
     }
 }
+
+private fun PresetSummary.cacheKey(): String =
+    if (isBuiltIn) "builtin:$id" else "custom:$id"
 
 private fun formatTenths(value: Double): String {
     val scaled = (value * 10.0).roundToInt()

@@ -22,8 +22,8 @@
 - [x] **制作默认目标图与权重图**
   - [x] 准备 `256x256` 正方形默认目标图 `target256.png`（替换原 Obama 图）
   - [x] 准备对应的 `256x256` 像素权重图 `weights256.png`（读取红色通道 `R` 值 `0..255` 作为像素重要性权重；主视觉五官/轮廓调亮、背景压暗；若希望全图均匀权重可临时使用全白图）
-- [ ] **自定义目标图能力**
-  - [ ] 在生成设置页同时支持更换 **Source（源图）** 和 **Target（目标图）**，以及各自的裁剪/缩放偏移参数（`CropScale`：`scale`、`x`、`y`）（底层 `CropScale` / `GenerationSettings` 已就绪，待 2.2 生成设置弹窗 UI 接入）
+- [x] **自定义目标图能力**
+  - [x] 在生成设置页同时支持更换 **Source（源图）** 和 **Target（目标图）**，以及各自的裁剪/缩放偏移参数（`CropScale`：`scale`、`x`、`y`）（已接入 `GenerationSettingsDialog`：支持默认 Miku Target / 自定义 Target 切换、Source/Target 选图与 `CropScale` 实时预览）
   - [x] 使用自定义 Target 时默认走均匀权重（每像素 `255`），保留进阶可选权重图扩展位
 - [x] **内置开屏预设**
   - [x] 为 Hatsunemify 重新计算并生成新的内置预设（源图 + `assignments` 映射表），放入 `shared/src/commonMain/composeResources`
@@ -46,18 +46,18 @@
   - [x] 支持正向播放（`source -> target`）、倒放（`reverse`）及状态重置
 
 ### 2.2 `:shared`（Compose Multiplatform UI 与平台适配层）
-- [ ] **Compose Multiplatform UI**
-  - [ ] 顶部控制栏：播放/重新播放、Reverse 切换、预设选择、新建变形、保存 GIF
-  - [ ] 生成设置弹窗：源图与目标图选图/裁剪预览、叠加半透明预览、分辨率（`64..256`）、`proximity_importance`、算法选择
-  - [ ] 计算进度弹窗（带实时预览与取消按钮）
-- [ ] **后台计算调度（`expect / actual`）**
-  - [ ] **Desktop / Android**：协程 `Dispatchers.Default` 后台计算，使用 `AtomicBoolean` 响应取消
-  - [ ] **Web (`wasmJsMain` + `:webWorker`)**：主线程先解码出 `RgbImage` / 权重数组，通过 `postMessage` + `Transferable`（`ArrayBuffer`）传入 `:webWorker`（Worker 内不触碰 Compose Resources / DOM）；取消计算直接采用 `worker.terminate()` 并重建 Worker
-- [ ] **图片选图、解码与缩放**
-  - [ ] 统一文件选择（如 FileKit 或各平台原生 Picker）
-  - [ ] 各平台图片解码与等比缩放（限制最大输入尺寸如 `512px`，输出 `sidelen x sidelen` RGB 数据）
+- [x] **Compose Multiplatform UI**
+  - [x] 顶部控制栏：播放/重新播放、Reverse 切换、预设选择、新建变形（`+ New Morph`）、自定义预设删除（保存 GIF 按钮预留至 M4）
+  - [x] 生成设置弹窗：源图与目标图选图/裁剪预览、叠加半透明预览、分辨率（`64..256`）、`proximity_importance`、算法选择
+  - [x] 计算进度弹窗（带实时预览与取消按钮）
+- [x] **后台计算调度（`expect / actual`）**
+  - [x] **Desktop / Android**：协程 `Dispatchers.Default` 后台计算，使用 `AtomicBoolean` 响应取消
+  - [x] **Web (`wasmJsMain` + `:webWorker`)**：主线程先解码出 `RgbImage` / 权重数组，通过 `postMessage` + `Transferable`（`ArrayBuffer`）传入 `:webWorker`（Worker 内不触碰 Compose Resources / DOM）；取消计算直接采用 `worker.terminate()` 并重建 Worker
+- [x] **图片选图、解码与缩放**
+  - [x] 统一文件选择（各平台原生 Picker：`OpenDocument` / `java.awt.FileDialog` / `<input type="file">`）
+  - [x] 各平台图片解码与等比缩放（限制最大输入尺寸 `512px`，输出 `sidelen x sidelen` RGB 数据）
 - [ ] **本地持久化与 GIF 导出**
-  - [ ] 保存用户生成的自定义预设：Desktop / Android 落盘；**Web 端直接使用 IndexedDB 存储二进制数据**（不使用 `LocalStorage`，避免 5MB 配额溢出）
+  - [x] 保存用户生成的自定义预设：Desktop / Android 落盘（`.htsm` 二进制格式）；**Web 端直接使用 IndexedDB 存储二进制数据**（不使用 `LocalStorage`，避免 5MB 配额溢出）
   - [ ] GIF 导出管线（调色板量化 + LZW 编码，或 Web 端桥接轻量 JS GIF 库）；渲染宽度保持 64 的倍数（如 `384x384` 或 `512x512`），复用离屏回读接口输出 RGBA 帧
 
 ---
@@ -118,5 +118,5 @@ Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native`
 - [x] **M0（前置架构与三端 Spike）**：拆出纯 KMP `:core` 与 `:webWorker` 骨架；完成 `wgpu4k` 在 Desktop（JDK 22+）、Android 离屏、Web 三端的最小 Pass + 回读验证，并修正 `seed.wgsl` 的 `@interpolate(flat)`
 - [x] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
 - [x] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时（`512x512` 实测：Desktop JVM 总耗时均值 `2.3 ms` / 回读均值 `0.9 ms`；Android AVD 16 Vulkan 总耗时均值 `8.4 ms` / 回读均值 `1.8 ms`；Web 端完成 `wasmJs` 打包与 `MutableRgbaImageBitmap`/`Int32Array` 回读验证）
-- [ ] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
+- [x] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
 - [ ] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（64 像素对齐尺寸如 `384`/`512`）；补齐 Web 无 WebGPU 时的降级提示或 WebGL2 兜底渲染器
