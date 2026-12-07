@@ -226,14 +226,6 @@ class MorphSimTest {
         )
     }
 
-    private class ReferenceStep(
-        val posX: FloatArray,
-        val posY: FloatArray,
-        val velX: FloatArray,
-        val velY: FloatArray,
-        val age: IntArray,
-    )
-
     private fun computeRustReferenceStep(sim: MorphSim, logicalSize: Int): ReferenceStep {
         val n = sim.cellCount
         val gridSize = sim.gridSize

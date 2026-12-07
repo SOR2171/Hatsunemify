@@ -27,8 +27,8 @@
   - [x] 使用自定义 Target 时默认走均匀权重（每像素 `255`），保留进阶可选权重图扩展位
 - [x] **内置开屏预设**
   - [x] 为 Hatsunemify 重新计算并生成新的内置预设（源图 + `assignments` 映射表），放入 `shared/src/commonMain/composeResources`
-- [ ] **预设按需懒加载**
-  - [ ] 启动时仅加载当前选中的单个内置预设，其余预设切换时再解码，避免 Web/Android 冷启动全量解码 5 组资源卡顿
+- [x] **预设按需懒加载**
+  - [x] 启动时仅加载当前选中的单个内置预设，其余预设切换时再解码，避免 Web/Android 冷启动全量解码 5 组资源卡顿
 
 ---
 
@@ -71,17 +71,17 @@
 4. `shade.wgsl`：按最终 ID 查颜色表纹理输出 RGBA 图像
 
 ### 着色器与渲染接口改造要点
-- [ ] **抽象 `VoronoiRenderer` 接口**（隔离渲染后端与 UI/物理层，便于未来平滑切换方案 B 或 WebGL2 兜底，并预留 `renderFrameToRgba()` 供 GIF 导出复用）
-- [ ] **修复与优化原版 4 个 `.wgsl` 着色器**
+- [x] **抽象 `VoronoiRenderer` 接口**（隔离渲染后端与 UI/物理层，便于未来平滑切换方案 B 或 WebGL2 兜底，并预留 `renderFrameToRgba()` 供 GIF 导出复用）
+- [x] **修复与优化原版 4 个 `.wgsl` 着色器**
   - [x] **必改**：为 `seed.wgsl` 的 `@location(0) seed_id: u32`（VertexOutput 与 Fragment 输入）补齐 `@interpolate(flat)`，避免 Chrome Dawn / 新版 `wgpu-native` 严格校验报错（已在 `WgslShaders.SEED_WGSL` 中完成并通过校验）
-  - [ ] 在 `seed.wgsl` / 坐标上传处支持从 `MorphSim` 逻辑坐标系缩放到实际离屏纹理尺寸
-  - [ ] 优化原版 JFA 循环：用预分配 Uniform Buffer + Dynamic Offset（或按 `step` 预建缓冲）替代原版每步临时创建 staging buffer
-  - [ ] 清理 `jfa.wgsl` / `shade.wgsl` 中未使用的 `sampler` 绑定（原版仅使用了 `textureLoad`）
+  - [x] 在 `seed.wgsl` / 坐标上传处支持从 `MorphSim` 逻辑坐标系缩放到实际离屏纹理尺寸
+  - [x] 优化原版 JFA 循环：用预分配 Uniform Buffer + Dynamic Offset（或按 `step` 预建缓冲）替代原版每步临时创建 staging buffer
+  - [x] 清理 `jfa.wgsl` / `shade.wgsl` 中未使用的 `sampler` 绑定（原版仅使用了 `textureLoad`）
 
 ### 技术路线评估与决策
-- [ ] **首选方案：`wgpu4k`（需通过 M0 三端 Spike 验证）**
-  - [ ] `commonMain` 统一对接 Desktop JVM（JDK 22+ FFM 调 `wgpu-native`）、Android（JNI 调原生 Vulkan 后端）、Web（浏览器 `navigator.gpu` WebGPU API）
-  - [ ] **Web 降级兜底**：WebGPU 不可用时（旧手机浏览器 / 低版本 WebView），优先给出明确提示，后续按需在 `VoronoiRenderer` 下补一套 **WebGL2（GLSL ES 3.00）** 实现
+- [x] **首选方案：`wgpu4k`（需通过 M0 三端 Spike 验证）**
+  - [x] `commonMain` 统一对接 Desktop JVM（JDK 22+ FFM 调 `wgpu-native`）、Android（JNI 调原生 Vulkan 后端）、Web（浏览器 `navigator.gpu` WebGPU API）
+  - [ ] **Web 降级兜底**：WebGPU 不可用时（旧手机浏览器 / 低版本 WebView），优先给出明确提示（已在 `App.kt` 接入 `RendererInitState.Unavailable` 提示），后续 M4 按需在 `VoronoiRenderer` 下补一套 **WebGL2（GLSL ES 3.00）** 实现
 - [ ] **备选方案：按平台原生实现（若 M0 Spike 发现 `wgpu4k` 在 Android 阻塞）**
   - [ ] 在 `VoronoiRenderer` 抽象下拆分：Android（GLES 3.0 / Vulkan C++ JNI）、Desktop（LWJGL / `wgpu-native`）、Web（WebGPU / WebGL2）
 
@@ -94,17 +94,17 @@ Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native`
 ### 方案 A：离屏渲染 + 异步回读给 Compose `ImageBitmap`（推荐优先验证）
 实质是 `GPU(wgpu) -> CPU -> GPU(Skia)` 搬运。做好以下优化后，主线程搬运耗时目标可压到 **原生端 `0.5 ~ 2 ms`**、**网页端 `2 ~ 5 ms`**（`512x512` 约 `2~3 ms`）：
 
-- [ ] **双缓冲（或三缓冲）Staging Buffer + 显式状态机**
-  - [ ] 预先创建 2~3 个可复用 `MAP_READ | COPY_DST` Buffer，严禁每帧临时 `createBuffer`
-  - [ ] 为每个 Buffer 维护状态机（`IDLE` / `IN_FLIGHT` / `MAPPING` / `MAPPED`）：仅当目标 Buffer 处于 `IDLE` 时才编码 `copyTextureToBuffer`，避免 GPU 单帧超时引发 WebGPU `buffer still mapped` 校验报错
-  - [ ] 封装平台差异：原生 `wgpu-native` 在帧循环中调用 `device.poll()` 驱动 `mapAsync` 回调，WebGPU 则通过异步微任务完成回读
-- [ ] **渲染宽度取 64 的倍数（消除逐行拆包开销）**
-  - [ ] `wgpu`/WebGPU 强制行对齐为 `256` 字节；宽度设为 `512`（`2048 B/row`）、`768`（`3072 B/row`）或 `1024`（`4096 B/row`）时 padding 为 `0`，映射内存即为连续紧凑 RGBA 数组
-- [ ] **控制离屏分辨率为 `512x512`（1 MB）或 `768x768`（2.25 MB）**
-  - [ ] 相比 `2048x2048`（16 MB）减少 8~16 倍拷贝量；Compose 显示阶段双线性缩放至控件尺寸
-- [ ] **跨平台 `ImageBitmap` 复用与重绘刷新（`expect / actual`）**
-  - [ ] 复用预分配的像素缓冲与单张 `ImageBitmap`，严禁每帧新建对象：Android 侧使用 `Bitmap.copyPixelsFromBuffer`；Desktop / Web（Skiko）侧使用 `Bitmap.installPixels` / `notifyPixelsChanged`
-  - [ ] 通过递增帧版本号 `State<Long>` 触发 Compose `Canvas` / `Image` 重绘，避免复用同一引用导致 UI 缓存不刷新
+- [x] **双缓冲（或三缓冲）Staging Buffer + 显式状态机**
+  - [x] 预先创建 2~3 个可复用 `MAP_READ | COPY_DST` Buffer，严禁每帧临时 `createBuffer`
+  - [x] 为每个 Buffer 维护状态机（`IDLE` / `IN_FLIGHT` / `MAPPING` / `MAPPED`）：仅当目标 Buffer 处于 `IDLE` 时才编码 `copyTextureToBuffer`，避免 GPU 单帧超时引发 WebGPU `buffer still mapped` 校验报错
+  - [x] 封装平台差异：原生 `wgpu4k` 在 `createGpuDispatcher()` 串行后台线程驱动 `mapAsync`（内含 `wgpuDevicePoll`）回调，WebGPU 则通过异步微任务与 `Int32Array` 视图完成回读
+- [x] **渲染宽度取 64 的倍数（消除逐行拆包开销）**
+  - [x] `wgpu`/WebGPU 强制行对齐为 `256` 字节；宽度设为 `512`（`2048 B/row`）、`768`（`3072 B/row`）或 `1024`（`4096 B/row`）时 padding 为 `0`，映射内存即为连续紧凑 RGBA 数组
+- [x] **控制离屏分辨率为 `512x512`（1 MB）或 `768x768`（2.25 MB）**
+  - [x] 相比 `2048x2048`（16 MB）减少 8~16 倍拷贝量；Compose 显示阶段双线性缩放至控件尺寸
+- [x] **跨平台 `ImageBitmap` 复用与重绘刷新（`expect / actual`）**
+  - [x] 复用预分配的像素缓冲与单张 `ImageBitmap`，严禁每帧新建对象：Android 侧使用 `Bitmap.copyPixelsFromBuffer`；Desktop / Web（Skiko）侧使用 `Bitmap.installPixels` / `notifyPixelsChanged`
+  - [x] 通过递增帧版本号 `State<Long>` 触发 Compose `Canvas` / `Image` 重绘，避免复用同一引用导致 UI 缓存不刷新
 
 ### 方案 B：零拷贝直出（`0 ms` CPU-GPU 回读，按需升级）
 若高分辨率（`1024x1024`+）下网页端或移动端回读出现掉帧，再切换为平台视图叠加（同时保留离屏回读路径供 GIF 导出使用）：
@@ -117,6 +117,6 @@ Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native`
 
 - [x] **M0（前置架构与三端 Spike）**：拆出纯 KMP `:core` 与 `:webWorker` 骨架；完成 `wgpu4k` 在 Desktop（JDK 22+）、Android 离屏、Web 三端的最小 Pass + 回读验证，并修正 `seed.wgsl` 的 `@interpolate(flat)`
 - [x] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
-- [ ] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时
+- [x] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时（`512x512` 实测：Desktop JVM 总耗时均值 `2.3 ms` / 回读均值 `0.9 ms`；Android AVD 16 Vulkan 总耗时均值 `8.4 ms` / 回读均值 `1.8 ms`；Web 端完成 `wasmJs` 打包与 `MutableRgbaImageBitmap`/`Int32Array` 回读验证）
 - [ ] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
 - [ ] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（64 像素对齐尺寸如 `384`/`512`）；补齐 Web 无 WebGPU 时的降级提示或 WebGL2 兜底渲染器

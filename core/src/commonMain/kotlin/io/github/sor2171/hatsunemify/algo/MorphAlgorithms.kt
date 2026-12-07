@@ -12,17 +12,6 @@ const val DEFAULT_SWAPS_PER_GENERATION_PER_PIXEL: Int = 128
 const val DEFAULT_GENETIC_SEED: Long = 12345L
 const val DEFAULT_OPTIMAL_PREVIEW_INTERVAL: Int = 100
 
-sealed interface ProgressMessage {
-    data class Progress(val fraction: Float) : ProgressMessage
-    class Preview(val width: Int, val height: Int, val rgb: ByteArray) : ProgressMessage
-    data class Done(val preset: Preset) : ProgressMessage
-    data object Cancelled : ProgressMessage
-}
-
-fun interface ProgressSink {
-    fun onMessage(message: ProgressMessage)
-}
-
 /**
  * Computes the assignment cost between source pixel `(ax, ay)` with RGB `(ar, ag, ab)`
  * and target pixel `(bx, by)` with RGB `(br, bg, bb)`.
