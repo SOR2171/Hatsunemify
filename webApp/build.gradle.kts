@@ -19,5 +19,17 @@ kotlin {
 
             implementation(libs.compose.ui)
         }
+        getByName("wasmJsMain") {
+            resources.srcDir(layout.buildDirectory.dir("generated/webWorkerAssets"))
+        }
     }
+}
+
+val syncWebWorkerAssets = tasks.register<Sync>("syncWebWorkerAssets") {
+    from(project(":webWorker").tasks.named("wasmJsBrowserDistribution"))
+    into(layout.buildDirectory.dir("generated/webWorkerAssets/worker"))
+}
+
+tasks.named("wasmJsProcessResources") {
+    dependsOn(syncWebWorkerAssets)
 }

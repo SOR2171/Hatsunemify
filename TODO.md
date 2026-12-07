@@ -4,92 +4,119 @@
 
 ---
 
-## 1. 目标图片与预设资源替换（去 Obama 化）
+## 0. 前置架构拆分与技术验证（风险前置）
 
-- [ ] **制作默认目标图与权重图**
-  - [ ] 准备 `256x256` 正方形默认目标图 `target256.png`（替换原 Obama 图）
-  - [ ] 准备对应的 `256x256` 像素权重图 `weights256.png`（读取红色通道 `R` 值 `0..255` 作为像素重要性权重；主视觉五官/轮廓调亮、背景压暗；若希望全图均匀权重可临时使用全白图）
-- [ ] **自定义目标图能力**
-  - [ ] 在生成设置页同时支持更换 **Source（源图）** 和 **Target（目标图）**，以及各自的裁剪/缩放偏移参数（`CropScale`：`scale`、`x`、`y`）
-  - [ ] 使用自定义 Target 时默认走均匀权重（每像素 `255`），保留进阶可选权重图扩展位
-- [ ] **内置开屏预设**
-  - [ ] 为 Hatsunemify 重新计算并生成新的内置预设（源图 + `assignments` 映射表），放入 `shared/src/commonMain/composeResources`
+- [x] **模块拆分（解耦纯算法与 Compose UI）**
+  - [x] 拆分纯 KMP 模块 `:core`（**零 Compose / Skiko 依赖**）：承载 `MorphModels`、`process_genetic`、`process_optimal`、`MorphSim`，同时供 `:shared` 和 Web Worker 复用（当前已迁入 `MorphModels` 骨架，算法与物理引擎待 M1 迁入）
+  - [x] 新增独立 `:webWorker` 模块（`wasmJs { browser(); binaries.executable() }`，仅依赖 `:core`），避免 Kotlin/Wasm 单 `main()` 入口把 Compose/Skiko 和 DOM 依赖打进 Worker
+  - [x] 配置 `:webApp` 构建流程，自动收集并打包 `:webWorker` 产出的 `.js`/`.wasm` 静态文件
+- [x] **`wgpu4k` 三端最小技术验证（Spike）**
+  - [x] 确认 Desktop JVM 工具链升级到 **JDK 22+**（已配置为 JDK 25，满足 `wgpu4k` FFM API 正式版与 native 库打包要求），同时保持 Android 端 `jvmTarget = JVM_11` 兼容
+  - [x] 在 **Kotlin 2.4.21 + AGP 9.5.3（`androidMultiplatformLibrary`）** 下验证 `wgpu4k` 三端（**重点前置验证 Android 真机/模拟器无 Surface 离屏渲染**、Desktop、Web）可跑通最小离屏清屏 + 像素回读（Android `Medium_Phone` AVD 16 `:shared:connectedAndroidDeviceTest` 无 Surface 离屏清屏 + 像素回读通过；Desktop JVM 通过；Web 端编译/打包通过，ChromeHeadless 无 WebGPU 适配器故跳过像素断言）
+  - [ ] 若 `wgpu4k` 在 Android 离屏或当前工具链存在阻塞，尽早切换至统一 `VoronoiRenderer` 接口下的平台原生实现（Desktop/Android 原生 GLES3/Vulkan + Web WebGPU/WebGL2）（当前 `wgpu4k` 已在 Android 离屏跑通，无需切换）
 
 ---
 
-## 2. KMP 核心模块拆分（对齐现有工程结构）
+## 1. 目标图片与预设资源替换（去 Obama 化）
 
-### 2.1 `shared/src/commonMain`（跨平台共享）
+- [x] **制作默认目标图与权重图**
+  - [x] 准备 `256x256` 正方形默认目标图 `target256.png`（替换原 Obama 图）
+  - [x] 准备对应的 `256x256` 像素权重图 `weights256.png`（读取红色通道 `R` 值 `0..255` 作为像素重要性权重；主视觉五官/轮廓调亮、背景压暗；若希望全图均匀权重可临时使用全白图）
+- [ ] **自定义目标图能力**
+  - [ ] 在生成设置页同时支持更换 **Source（源图）** 和 **Target（目标图）**，以及各自的裁剪/缩放偏移参数（`CropScale`：`scale`、`x`、`y`）（底层 `CropScale` / `GenerationSettings` 已就绪，待 2.2 生成设置弹窗 UI 接入）
+  - [x] 使用自定义 Target 时默认走均匀权重（每像素 `255`），保留进阶可选权重图扩展位
+- [x] **内置开屏预设**
+  - [x] 为 Hatsunemify 重新计算并生成新的内置预设（源图 + `assignments` 映射表），放入 `shared/src/commonMain/composeResources`
+- [ ] **预设按需懒加载**
+  - [ ] 启动时仅加载当前选中的单个内置预设，其余预设切换时再解码，避免 Web/Android 冷启动全量解码 5 组资源卡顿
+
+---
+
+## 2. KMP 核心模块拆分（对齐工程结构）
+
+### 2.1 `:core`（纯 KMP，跨平台与 Web Worker 共享）
 - [ ] **核心匹配算法移植**
-  - [ ] 移植启发式随机交换算法（`process_genetic`）：用 `IntArray` / `FloatArray` / `ByteArray` 等原始类型扁平数组实现，避免对象装箱造成 GC 抖动
-  - [ ] 移植最优匹配算法（`process_optimal` / Kuhn-Munkres 匈牙利算法）作为高精低分辨率可选项
-  - [ ] 支持可取消信号、进度百分比回调、中间预览图生成
+  - [ ] 移植 `heuristic` 与启发式随机交换算法（`process_genetic`）：使用 `IntArray` / `FloatArray` / `ByteArray` 等原始类型扁平数组，避免对象装箱造成 GC 抖动
+  - [ ] 移植最优匹配算法（`process_optimal` / Kuhn-Munkres 匈牙利算法）作为低分辨率高精可选项
+  - [ ] 抽象统一的取消与进度回调接口（进度百分比、中间预览 RGB 帧、取消检查 `isCancelled: () -> Boolean`）
 - [ ] **粒子物理模拟（`MorphSim`）**
-  - [ ] 移植 `CellBody` 位置/速度/加速度更新与空间邻域网格排斥力计算
+  - [ ] 移植 `CellBody` 位置/速度/加速度更新与空间邻域网格排斥力/对齐力计算
+  - [ ] **解耦逻辑坐标系与渲染纹理分辨率**：物理模拟固定在统一逻辑尺寸（如 `1024` 或 `2048`，对齐原版 `MAX_VELOCITY = 6.0`），避免离屏渲染降到 `512x512` 时粒子相对速度翻倍失真
+  - [ ] **零分配空间网格**：用扁平链表数组 `gridHead: IntArray` + `gridNext: IntArray` 替代原版每帧 `vec![vec![]; N]`，每帧 `gridHead.fill(-1)`，杜绝 Android ART / WasmGC 下的每帧数万个列表分配
   - [ ] 支持正向播放（`source -> target`）、倒放（`reverse`）及状态重置
+
+### 2.2 `:shared`（Compose Multiplatform UI 与平台适配层）
 - [ ] **Compose Multiplatform UI**
   - [ ] 顶部控制栏：播放/重新播放、Reverse 切换、预设选择、新建变形、保存 GIF
   - [ ] 生成设置弹窗：源图与目标图选图/裁剪预览、叠加半透明预览、分辨率（`64..256`）、`proximity_importance`、算法选择
   - [ ] 计算进度弹窗（带实时预览与取消按钮）
-
-### 2.2 平台适配层（`expect / actual`）
-- [ ] **Web 端后台线程（`wasmJsMain` + `webApp`）**
-  - [ ] **必须将像素匹配计算放入 Web Worker**：Compose 协程默认跑在浏览器主线程，直接计算会卡死页面；需独立 Worker 入口并通过 `postMessage` 回传进度、预览帧与最终 `assignments`
+- [ ] **后台计算调度（`expect / actual`）**
+  - [ ] **Desktop / Android**：协程 `Dispatchers.Default` 后台计算，使用 `AtomicBoolean` 响应取消
+  - [ ] **Web (`wasmJsMain` + `:webWorker`)**：主线程先解码出 `RgbImage` / 权重数组，通过 `postMessage` + `Transferable`（`ArrayBuffer`）传入 `:webWorker`（Worker 内不触碰 Compose Resources / DOM）；取消计算直接采用 `worker.terminate()` 并重建 Worker
 - [ ] **图片选图、解码与缩放**
   - [ ] 统一文件选择（如 FileKit 或各平台原生 Picker）
   - [ ] 各平台图片解码与等比缩放（限制最大输入尺寸如 `512px`，输出 `sidelen x sidelen` RGB 数据）
 - [ ] **本地持久化与 GIF 导出**
-  - [ ] 保存用户生成的自定义预设（Desktop/Android 落盘，Web 端存 IndexedDB / LocalStorage）
-  - [ ] GIF 导出管线（调色板量化 + LZW 编码，或 Web 端桥接轻量 JS GIF 库）
+  - [ ] 保存用户生成的自定义预设：Desktop / Android 落盘；**Web 端直接使用 IndexedDB 存储二进制数据**（不使用 `LocalStorage`，避免 5MB 配额溢出）
+  - [ ] GIF 导出管线（调色板量化 + LZW 编码，或 Web 端桥接轻量 JS GIF 库）；渲染宽度保持 64 的倍数（如 `384x384` 或 `512x512`），复用离屏回读接口输出 RGBA 帧
 
 ---
 
-## 3. GPU Voronoi 跳洪算法（JFA）渲染方案选型
+## 3. GPU Voronoi 跳洪算法（JFA）渲染方案
 
-原版 `obamify` 的流体画面并非 CPU 绘制，而是基于 4 个 WGSL 着色器做多 Pass 离屏渲染：
+原版 `obamify` 的流体画面基于 4 个 WGSL 着色器做多 Pass 离屏渲染：
 1. `clear.wgsl`：全屏清空 ID 纹理为 `0xFFFFFFFF`
 2. `seed.wgsl`：以 `POINT_LIST` 拓扑按 `vertex_index` 绘点，将每个粒子的 ID 写入起始纹理
 3. `jfa.wgsl`：双纹理乒乓迭代 `log2(width)` 次，传播最近种子 ID
 4. `shade.wgsl`：按最终 ID 查颜色表纹理输出 RGBA 图像
 
+### 着色器与渲染接口改造要点
+- [ ] **抽象 `VoronoiRenderer` 接口**（隔离渲染后端与 UI/物理层，便于未来平滑切换方案 B 或 WebGL2 兜底，并预留 `renderFrameToRgba()` 供 GIF 导出复用）
+- [ ] **修复与优化原版 4 个 `.wgsl` 着色器**
+  - [x] **必改**：为 `seed.wgsl` 的 `@location(0) seed_id: u32`（VertexOutput 与 Fragment 输入）补齐 `@interpolate(flat)`，避免 Chrome Dawn / 新版 `wgpu-native` 严格校验报错（已在 `WgslShaders.SEED_WGSL` 中完成并通过校验）
+  - [ ] 在 `seed.wgsl` / 坐标上传处支持从 `MorphSim` 逻辑坐标系缩放到实际离屏纹理尺寸
+  - [ ] 优化原版 JFA 循环：用预分配 Uniform Buffer + Dynamic Offset（或按 `step` 预建缓冲）替代原版每步临时创建 staging buffer
+  - [ ] 清理 `jfa.wgsl` / `shade.wgsl` 中未使用的 `sampler` 绑定（原版仅使用了 `textureLoad`）
+
 ### 技术路线评估与决策
-- [ ] **首选方案：`wgpu4k`（或自挂 `wgpu-native` + WebGPU）**
-  - [ ] 直接复用原项目 4 个 `.wgsl` 着色器，几乎无需重写着色器代码，也不用手搓上千行原生 Vulkan 样板代码
-  - [ ] `wgpu4k` 可直接在 `commonMain` 统一对接：Desktop JVM（FFM 调 `wgpu-native`）、Android（JNI 调原生 Vulkan 后端）、Web（浏览器 `navigator.gpu` WebGPU API）
-  - [ ] **注意事项**：`wgpu4k` 在网页端走的是 **WebGPU**，不支持自动回退到 WebGL2；若需兼容旧手机浏览器 / 低版本 WebView，需在网页端额外补一套 **WebGL2（GLSL ES 3.00）** 兜底渲染器
-- [ ] **备选方案：原生 Vulkan（仅作为特定需求备选）**
-  - [ ] Desktop JVM 可直接用 LWJGL（`lwjgl-vulkan`）或 JDK FFM 写，但 Android 无法复用 LWJGL
-  - [ ] Android Java/Kotlin 层无官方 Vulkan API，必须用 **C/C++ 写离屏渲染核再通过 JNI 挂载**（可与 Desktop 复用同一份 `.so`/`.dll`）
-  - [ ] **浏览器不支持原生 Vulkan**，即使原生端写 Vulkan，网页端依然必须另写 WebGPU 或 WebGL2
+- [ ] **首选方案：`wgpu4k`（需通过 M0 三端 Spike 验证）**
+  - [ ] `commonMain` 统一对接 Desktop JVM（JDK 22+ FFM 调 `wgpu-native`）、Android（JNI 调原生 Vulkan 后端）、Web（浏览器 `navigator.gpu` WebGPU API）
+  - [ ] **Web 降级兜底**：WebGPU 不可用时（旧手机浏览器 / 低版本 WebView），优先给出明确提示，后续按需在 `VoronoiRenderer` 下补一套 **WebGL2（GLSL ES 3.00）** 实现
+- [ ] **备选方案：按平台原生实现（若 M0 Spike 发现 `wgpu4k` 在 Android 阻塞）**
+  - [ ] 在 `VoronoiRenderer` 抽象下拆分：Android（GLES 3.0 / Vulkan C++ JNI）、Desktop（LWJGL / `wgpu-native`）、Web（WebGPU / WebGL2）
 
 ---
 
 ## 4. Compose UI 整合与内存拷贝延迟优化
 
-Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native` 拥有独立的图形上下文，两种整合方式及性能目标如下：
+Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native` 拥有独立的图形上下文，两种整合方式及关键实现如下：
 
-### 方案 A：离屏渲染 + 异步回读给 Compose `ImageBitmap`（推荐优先验证，开发最省事）
+### 方案 A：离屏渲染 + 异步回读给 Compose `ImageBitmap`（推荐优先验证）
 实质是 `GPU(wgpu) -> CPU -> GPU(Skia)` 搬运。做好以下优化后，主线程搬运耗时目标可压到 **原生端 `0.5 ~ 2 ms`**、**网页端 `2 ~ 5 ms`**（`512x512` 约 `2~3 ms`）：
 
-- [ ] **双缓冲乒乓 Staging Buffer（消除 GPU 管线停顿，最关键）**
-  - [ ] 预先创建 2 个可复用 `MAP_READ | COPY_DST` Buffer（A 和 B），严禁每帧临时 `createBuffer`
-  - [ ] 第 `N` 帧 GPU 渲染并拷贝至 Buffer A，同时 CPU 异步读取第 `N-1` 帧已 `mapAsync` 就绪的 Buffer B（仅 1 帧延迟约 16ms，流体动画肉眼无感，彻底避免阻塞等待）
+- [ ] **双缓冲（或三缓冲）Staging Buffer + 显式状态机**
+  - [ ] 预先创建 2~3 个可复用 `MAP_READ | COPY_DST` Buffer，严禁每帧临时 `createBuffer`
+  - [ ] 为每个 Buffer 维护状态机（`IDLE` / `IN_FLIGHT` / `MAPPING` / `MAPPED`）：仅当目标 Buffer 处于 `IDLE` 时才编码 `copyTextureToBuffer`，避免 GPU 单帧超时引发 WebGPU `buffer still mapped` 校验报错
+  - [ ] 封装平台差异：原生 `wgpu-native` 在帧循环中调用 `device.poll()` 驱动 `mapAsync` 回调，WebGPU 则通过异步微任务完成回读
 - [ ] **渲染宽度取 64 的倍数（消除逐行拆包开销）**
-  - [ ] `wgpu`/WebGPU 强制要求行对齐为 `256` 字节；宽度设为 `512`（`2048 B/row`）、`768`（`3072 B/row`）或 `1024`（`4096 B/row`）时行填充为 `0`
-  - [ ] 映射出的内存即为连续紧凑 RGBA 数组，可整块拷贝，无需循环逐行剔除 padding
+  - [ ] `wgpu`/WebGPU 强制行对齐为 `256` 字节；宽度设为 `512`（`2048 B/row`）、`768`（`3072 B/row`）或 `1024`（`4096 B/row`）时 padding 为 `0`，映射内存即为连续紧凑 RGBA 数组
 - [ ] **控制离屏分辨率为 `512x512`（1 MB）或 `768x768`（2.25 MB）**
-  - [ ] 相比 `2048x2048`（16 MB）减少 8~16 倍拷贝量；在 Compose 显示阶段使用双线性缩放放大至控件尺寸即可
+  - [ ] 相比 `2048x2048`（16 MB）减少 8~16 倍拷贝量；Compose 显示阶段双线性缩放至控件尺寸
+- [ ] **跨平台 `ImageBitmap` 复用与重绘刷新（`expect / actual`）**
+  - [ ] 复用预分配的像素缓冲与单张 `ImageBitmap`，严禁每帧新建对象：Android 侧使用 `Bitmap.copyPixelsFromBuffer`；Desktop / Web（Skiko）侧使用 `Bitmap.installPixels` / `notifyPixelsChanged`
+  - [ ] 通过递增帧版本号 `State<Long>` 触发 Compose `Canvas` / `Image` 重绘，避免复用同一引用导致 UI 缓存不刷新
 
-### 方案 B：零拷贝直出（`0 ms` CPU-GPU 回读，按平台叠加）
-若高分辨率（`1024x1024`+）下网页端回读出现掉帧，再切换为平台视图叠加：
+### 方案 B：零拷贝直出（`0 ms` CPU-GPU 回读，按需升级）
+若高分辨率（`1024x1024`+）下网页端或移动端回读出现掉帧，再切换为平台视图叠加（同时保留离屏回读路径供 GIF 导出使用）：
 - [ ] **Web 端**：HTML 页面中将 WebGPU `<canvas>` 放在底层、Compose `<canvas>` 放在上层，动画显示区域背景保持透明，图像全程不离开显存
-- [ ] **Android / Desktop**：Android 侧使用 `AndroidView` + `SurfaceView` 绑定原生 Surface；Desktop 侧使用独立原生 Surface 或共享纹理
+- [ ] **Android / Desktop**：Android 侧使用 `AndroidView` + `SurfaceView` 绑定原生 Surface（避免放在带 `CompositingStrategy.Offscreen` 的容器内）；Desktop 侧使用独立原生 Surface 或共享纹理
 
 ---
 
-## 5. 里程碑建议
+## 5. 里程碑规划
 
-- [ ] **M1**：在 `shared/commonMain` 跑通 `process_genetic` + `MorphSim` 单元测试（对比原 Rust 版输入输出一致性）
-- [ ] **M2**：在 `shared` 接入 `wgpu4k`，用 `512x512` 离屏双缓冲跑通 4 个 `.wgsl` Pass，先在 Desktop / Web 端渲染出静态 Voronoi 结果并测出单帧回读耗时
-- [ ] **M3**：补齐 `webApp` 的 Web Worker 计算链路 + Compose 主界面 + 自定义图片替换（Target 默认换成 Hatsune Miku）
-- [ ] **M4**：补齐 Android 端选图/真机适配与 GIF 导出功能
+- [x] **M0（前置架构与三端 Spike）**：拆出纯 KMP `:core` 与 `:webWorker` 骨架；完成 `wgpu4k` 在 Desktop（JDK 22+）、Android 离屏、Web 三端的最小 Pass + 回读验证，并修正 `seed.wgsl` 的 `@interpolate(flat)`
+- [ ] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
+- [ ] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时
+- [ ] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
+- [ ] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（64 像素对齐尺寸如 `384`/`512`）；补齐 Web 无 WebGPU 时的降级提示或 WebGL2 兜底渲染器
