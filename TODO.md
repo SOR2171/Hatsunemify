@@ -7,7 +7,7 @@
 ## 0. 前置架构拆分与技术验证（风险前置）
 
 - [x] **模块拆分（解耦纯算法与 Compose UI）**
-  - [x] 拆分纯 KMP 模块 `:core`（**零 Compose / Skiko 依赖**）：承载 `MorphModels`、`process_genetic`、`process_optimal`、`MorphSim`，同时供 `:shared` 和 Web Worker 复用（当前已迁入 `MorphModels` 骨架，算法与物理引擎待 M1 迁入）
+  - [x] 拆分纯 KMP 模块 `:core`（**零 Compose / Skiko 依赖**）：承载 `MorphModels`、`process_genetic`、`process_optimal`、`MorphSim`，同时供 `:shared` 和 Web Worker 复用（已完成 `MorphModels`、核心算法与 `MorphSim` 迁入）
   - [x] 新增独立 `:webWorker` 模块（`wasmJs { browser(); binaries.executable() }`，仅依赖 `:core`），避免 Kotlin/Wasm 单 `main()` 入口把 Compose/Skiko 和 DOM 依赖打进 Worker
   - [x] 配置 `:webApp` 构建流程，自动收集并打包 `:webWorker` 产出的 `.js`/`.wasm` 静态文件
 - [x] **`wgpu4k` 三端最小技术验证（Spike）**
@@ -35,15 +35,15 @@
 ## 2. KMP 核心模块拆分（对齐工程结构）
 
 ### 2.1 `:core`（纯 KMP，跨平台与 Web Worker 共享）
-- [ ] **核心匹配算法移植**
-  - [ ] 移植 `heuristic` 与启发式随机交换算法（`process_genetic`）：使用 `IntArray` / `FloatArray` / `ByteArray` 等原始类型扁平数组，避免对象装箱造成 GC 抖动
-  - [ ] 移植最优匹配算法（`process_optimal` / Kuhn-Munkres 匈牙利算法）作为低分辨率高精可选项
-  - [ ] 抽象统一的取消与进度回调接口（进度百分比、中间预览 RGB 帧、取消检查 `isCancelled: () -> Boolean`）
-- [ ] **粒子物理模拟（`MorphSim`）**
-  - [ ] 移植 `CellBody` 位置/速度/加速度更新与空间邻域网格排斥力/对齐力计算
-  - [ ] **解耦逻辑坐标系与渲染纹理分辨率**：物理模拟固定在统一逻辑尺寸（如 `1024` 或 `2048`，对齐原版 `MAX_VELOCITY = 6.0`），避免离屏渲染降到 `512x512` 时粒子相对速度翻倍失真
-  - [ ] **零分配空间网格**：用扁平链表数组 `gridHead: IntArray` + `gridNext: IntArray` 替代原版每帧 `vec![vec![]; N]`，每帧 `gridHead.fill(-1)`，杜绝 Android ART / WasmGC 下的每帧数万个列表分配
-  - [ ] 支持正向播放（`source -> target`）、倒放（`reverse`）及状态重置
+- [x] **核心匹配算法移植**
+  - [x] 移植 `heuristic` 与启发式随机交换算法（`process_genetic`）：使用 `IntArray` / `FloatArray` / `ByteArray` 等原始类型扁平数组，避免对象装箱造成 GC 抖动
+  - [x] 移植最优匹配算法（`process_optimal` / Kuhn-Munkres 匈牙利算法）作为低分辨率高精可选项
+  - [x] 抽象统一的取消与进度回调接口（进度百分比、中间预览 RGB 帧、取消检查 `isCancelled: () -> Boolean`）
+- [x] **粒子物理模拟（`MorphSim`）**
+  - [x] 移植 `CellBody` 位置/速度/加速度更新与空间邻域网格排斥力/对齐力计算
+  - [x] **解耦逻辑坐标系与渲染纹理分辨率**：物理模拟固定在统一逻辑尺寸（如 `1024` 或 `2048`，对齐原版 `MAX_VELOCITY = 6.0`），避免离屏渲染降到 `512x512` 时粒子相对速度翻倍失真
+  - [x] **零分配空间网格**：用扁平链表数组 `gridHead: IntArray` + `gridNext: IntArray` 替代原版每帧 `vec![vec![]; N]`，每帧 `gridHead.fill(-1)`，杜绝 Android ART / WasmGC 下的每帧数万个列表分配
+  - [x] 支持正向播放（`source -> target`）、倒放（`reverse`）及状态重置
 
 ### 2.2 `:shared`（Compose Multiplatform UI 与平台适配层）
 - [ ] **Compose Multiplatform UI**
@@ -116,7 +116,7 @@ Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native`
 ## 5. 里程碑规划
 
 - [x] **M0（前置架构与三端 Spike）**：拆出纯 KMP `:core` 与 `:webWorker` 骨架；完成 `wgpu4k` 在 Desktop（JDK 22+）、Android 离屏、Web 三端的最小 Pass + 回读验证，并修正 `seed.wgsl` 的 `@interpolate(flat)`
-- [ ] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
+- [x] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
 - [ ] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时
 - [ ] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
 - [ ] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（64 像素对齐尺寸如 `384`/`512`）；补齐 Web 无 WebGPU 时的降级提示或 WebGL2 兜底渲染器
