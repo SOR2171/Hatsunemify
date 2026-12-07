@@ -21,6 +21,7 @@ kotlin {
         }
         getByName("wasmJsMain") {
             resources.srcDir(layout.buildDirectory.dir("generated/webWorkerAssets"))
+            resources.srcDir(layout.buildDirectory.dir("generated/webIconAssets"))
         }
     }
 }
@@ -30,6 +31,17 @@ val syncWebWorkerAssets = tasks.register<Sync>("syncWebWorkerAssets") {
     into(layout.buildDirectory.dir("generated/webWorkerAssets/worker"))
 }
 
+val generateWebIcons = tasks.register<GenerateWebIconsTask>("generateWebIcons") {
+    foregroundXml.set(
+        rootProject.layout.projectDirectory.file("androidApp/src/main/res/drawable-v24/ic_launcher_foreground.xml")
+    )
+    colorsXml.set(
+        rootProject.layout.projectDirectory.file("androidApp/src/main/res/values/colors.xml")
+    )
+    appName.set(AppConfig.APP_NAME)
+    outputDir.set(layout.buildDirectory.dir("generated/webIconAssets"))
+}
+
 tasks.named("wasmJsProcessResources") {
-    dependsOn(syncWebWorkerAssets)
+    dependsOn(syncWebWorkerAssets, generateWebIcons)
 }

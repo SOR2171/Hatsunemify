@@ -54,19 +54,25 @@ import io.github.sor2171.hatsunemify.algo.ProgressMessage
 import io.github.sor2171.hatsunemify.gpu.FrameMetrics
 import io.github.sor2171.hatsunemify.gpu.MutableRgbaImageBitmap
 import io.github.sor2171.hatsunemify.gpu.VoronoiRenderConfig
+import io.github.sor2171.hatsunemify.gpu.createBestVoronoiRenderer
 import io.github.sor2171.hatsunemify.gpu.createGpuDispatcher
-import io.github.sor2171.hatsunemify.gpu.createWgpuVoronoiRenderer
 import io.github.sor2171.hatsunemify.gpu.supportsPipelinedAsyncReadback
 import io.github.sor2171.hatsunemify.model.Preset
 import io.github.sor2171.hatsunemify.model.RgbImage
 import io.github.sor2171.hatsunemify.model.SavedPreset
 import io.github.sor2171.hatsunemify.model.WeightMap
+import io.github.sor2171.hatsunemify.platform.GifExportConfig
 import io.github.sor2171.hatsunemify.platform.PresetSummary
+import io.github.sor2171.hatsunemify.platform.buildGifFileName
 import io.github.sor2171.hatsunemify.platform.computeMorphFlow
+import io.github.sor2171.hatsunemify.platform.exportMorphGif
+import io.github.sor2171.hatsunemify.platform.rememberGifSaver
 import io.github.sor2171.hatsunemify.platform.rememberPresetStorage
 import io.github.sor2171.hatsunemify.resources.DefaultAssets
 import io.github.sor2171.hatsunemify.sim.MorphSim
 import io.github.sor2171.hatsunemify.ui.GenerationSettingsDialog
+import io.github.sor2171.hatsunemify.ui.GifExportDialog
+import io.github.sor2171.hatsunemify.ui.GifExportUiState
 import io.github.sor2171.hatsunemify.ui.MorphProgressDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +81,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,13 +118,14 @@ fun App() {
         var initState by remember { mutableStateOf<RendererInitState>(RendererInitializing) }
         var customPresets by remember { mutableStateOf<List<PresetSummary>>(emptyList()) }
         var selectedSummary by remember { mutableStateOf(builtInSummaries.first()) }
+        var activePreset by remember { mutableStateOf<Preset?>(null) }
         var sim by remember { mutableStateOf<MorphSim?>(null) }
         var isPlaying by remember { mutableStateOf(true) }
         var reversed by remember { mutableStateOf(false) }
         var frameVersion by remember { mutableLongStateOf(0L) }
         var renderTrigger by remember { mutableLongStateOf(0L) }
         var presetLoading by remember { mutableStateOf(false) }
-        var telemetryText by remember { mutableStateOf("Initializing WebGPU JFA renderer...") }
+        var telemetryText by remember { mutableStateOf("Initializing GPU JFA renderer...") }
         var renderJob by remember { mutableStateOf<Job?>(null) }
 
         var defaultTarget by remember { mutableStateOf<RgbImage?>(null) }
@@ -129,6 +137,21 @@ fun App() {
         var generationPreview by remember { mutableStateOf<RgbImage?>(null) }
         var errorBanner by remember { mutableStateOf<String?>(null) }
         var customIdCounter by remember { mutableIntStateOf(0) }
+
+        var gifExportState by remember { mutableStateOf<GifExportUiState>(GifExportUiState.Idle) }
+        var gifExportJob by remember { mutableStateOf<Job?>(null) }
+        val isExportingGif = gifExportState is GifExportUiState.Encoding
+        val gifSaver = rememberGifSaver(
+            onSaved = { location ->
+                val current = gifExportState
+                if (current is GifExportUiState.Ready) {
+                    gifExportState = current.copy(savedMessage = location)
+                }
+            },
+            onError = { message ->
+                errorBanner = message
+            },
+        )
 
         val allPresetSummaries = remember(builtInSummaries, customPresets) {
             builtInSummaries + customPresets
@@ -184,15 +207,15 @@ fun App() {
             }
         }
 
-        // Initialize headless WebGPU Voronoi renderer once on gpuDispatcher
+        // Initialize headless GPU Voronoi renderer once on gpuDispatcher (WebGPU with WebGL2 fallback on Web)
         LaunchedEffect(renderConfig) {
             try {
                 val created = withContext(gpuDispatcher) {
-                    createWgpuVoronoiRenderer(renderConfig)
+                    createBestVoronoiRenderer(renderConfig)
                 }
                 initState = if (created == null) {
                     RendererUnavailable(
-                        "WebGPU adapter is unavailable on this browser or device.",
+                        "Neither WebGPU nor WebGL2 graphics backend is available on this browser or device.",
                     )
                 } else {
                     RendererReady(created)
@@ -201,7 +224,7 @@ fun App() {
                 throw ce
             } catch (t: Throwable) {
                 initState = RendererUnavailable(
-                    t.message ?: t::class.simpleName ?: "Unknown WebGPU error",
+                    t.message ?: t::class.simpleName ?: "Unknown GPU renderer error",
                 )
             }
         }
@@ -211,6 +234,7 @@ fun App() {
             onDispose {
                 disposedRef[0] = true
                 generationJob?.cancel()
+                gifExportJob?.cancel()
                 val currentJob = renderJob
                 val activeRenderer = (initState as? RendererReady)?.renderer
                 CoroutineScope(gpuDispatcher).launch {
@@ -245,6 +269,7 @@ fun App() {
                 withContext(gpuDispatcher) {
                     ready.renderer.uploadColors(newSim.colors, newSim.cellCount)
                 }
+                activePreset = preset
                 sim = newSim
                 renderTrigger++
             } catch (ce: CancellationException) {
@@ -257,8 +282,9 @@ fun App() {
             }
         }
 
-        // Animation & async readback loop
-        LaunchedEffect(initState, sim) {
+        // Animation & async readback loop (paused while exporting GIF)
+        LaunchedEffect(initState, sim, isExportingGif) {
+            if (isExportingGif) return@LaunchedEffect
             val ready = initState as? RendererReady ?: return@LaunchedEffect
             val activeSim = sim ?: return@LaunchedEffect
             val renderer = ready.renderer
@@ -295,6 +321,8 @@ fun App() {
                     lastTelemetryMark = TimeSource.Monotonic.markNow()
                 }
                 telemetryText = buildString {
+                    append(renderer.backendName)
+                    append(" | ")
                     append(renderConfig.width)
                     append('x')
                     append(renderConfig.height)
@@ -433,15 +461,59 @@ fun App() {
                     ) {
                         FilledTonalButton(
                             onClick = { showSettingsDialog = true },
-                            enabled = generationJob == null,
+                            enabled = generationJob == null && gifExportState == GifExportUiState.Idle,
                         ) {
                             Text("+ New Morph")
                         }
                         OutlinedButton(
-                            onClick = {},
-                            enabled = false,
+                            onClick = {
+                                val ready = initState as? RendererReady ?: return@OutlinedButton
+                                val preset = activePreset ?: return@OutlinedButton
+                                val exportReversed = reversed
+                                val config = GifExportConfig()
+                                gifExportState = GifExportUiState.Encoding(0, config.totalFrames)
+                                gifExportJob = uiScope.launch {
+                                    try {
+                                        val activeRenderJob = renderJob
+                                        renderJob = null
+                                        activeRenderJob?.cancelAndJoin()
+                                        if (supportsPipelinedAsyncReadback) {
+                                            delay(50)
+                                        }
+                                        val bytes = exportMorphGif(
+                                            preset = preset,
+                                            reversed = exportReversed,
+                                            renderer = ready.renderer,
+                                            gpuDispatcher = gpuDispatcher,
+                                            config = config,
+                                            onProgress = { current, total ->
+                                                gifExportState = GifExportUiState.Encoding(current, total)
+                                            },
+                                        )
+                                        gifExportState = GifExportUiState.Ready(
+                                            fileName = buildGifFileName(preset.inner.name, exportReversed),
+                                            bytes = bytes,
+                                        )
+                                    } catch (ce: CancellationException) {
+                                        gifExportState = GifExportUiState.Idle
+                                        throw ce
+                                    } catch (t: Throwable) {
+                                        gifExportState = GifExportUiState.Error(
+                                            t.message ?: t::class.simpleName ?: "Unknown GIF export error",
+                                        )
+                                    } finally {
+                                        gifExportJob = null
+                                    }
+                                }
+                            },
+                            enabled = initState is RendererReady &&
+                                activePreset != null &&
+                                sim != null &&
+                                !presetLoading &&
+                                generationJob == null &&
+                                gifExportState == GifExportUiState.Idle,
                         ) {
-                            Text("Save GIF (M4)")
+                            Text(if (reversed) "Save Reverse GIF" else "Save GIF")
                         }
                         if (!selectedSummary.isBuiltIn) {
                             OutlinedButton(
@@ -458,7 +530,9 @@ fun App() {
                                         }
                                     }
                                 },
-                                enabled = !presetLoading && generationJob == null,
+                                enabled = !presetLoading &&
+                                    generationJob == null &&
+                                    gifExportState == GifExportUiState.Idle,
                             ) {
                                 Text("Delete")
                             }
@@ -502,7 +576,9 @@ fun App() {
                 ) {
                     for (summary in allPresetSummaries) {
                         val selected = summary == selectedSummary
-                        val enabled = !presetLoading && generationJob == null
+                        val enabled = !presetLoading &&
+                            generationJob == null &&
+                            gifExportState == GifExportUiState.Idle
                         if (selected) {
                             Button(
                                 onClick = {},
@@ -558,12 +634,12 @@ fun App() {
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "WebGPU Unavailable",
+                                        text = "Graphics Renderer Unavailable",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
                                     Text(
-                                        text = state.reason,
+                                        text = "${state.reason}\nPlease use a browser or device with WebGPU or WebGL2 enabled.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
@@ -595,7 +671,7 @@ fun App() {
                 ) {
                     Button(
                         onClick = { isPlaying = !isPlaying },
-                        enabled = sim != null && !presetLoading,
+                        enabled = sim != null && !presetLoading && !isExportingGif,
                     ) {
                         Text(if (isPlaying) "Pause" else "Play")
                     }
@@ -607,7 +683,7 @@ fun App() {
                                 renderTrigger++
                             }
                         },
-                        enabled = sim != null && !presetLoading,
+                        enabled = sim != null && !presetLoading && !isExportingGif,
                     ) {
                         Text("Replay")
                     }
@@ -620,7 +696,7 @@ fun App() {
                                 renderTrigger++
                             }
                         },
-                        enabled = sim != null && !presetLoading,
+                        enabled = sim != null && !presetLoading && !isExportingGif,
                         colors = if (reversed) {
                             ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -714,6 +790,19 @@ fun App() {
                 },
             )
         }
+
+        GifExportDialog(
+            state = gifExportState,
+            onCancel = {
+                gifExportJob?.cancel()
+            },
+            onSave = { fileName, bytes ->
+                gifSaver.save(fileName, bytes)
+            },
+            onDismiss = {
+                gifExportState = GifExportUiState.Idle
+            },
+        )
     }
 }
 

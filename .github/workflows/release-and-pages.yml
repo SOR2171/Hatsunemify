@@ -1,0 +1,209 @@
+name: Release & Deploy GitHub Pages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0). Leave empty to only deploy GitHub Pages and upload APK artifact."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    outputs:
+      apk_name: ${{ steps.build.outputs.apk_name }}
+      is_signed_release: ${{ steps.build.outputs.is_signed_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (Kotlin/Compose toolchains)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "25"
+
+      - name: Set up JDK 21 (Gradle daemon)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-37.1"
+
+      - name: Build Android APK
+        id: build
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          mkdir -p dist/android
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION_LABEL="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            VERSION_LABEL="$INPUT_TAG"
+          else
+            VERSION_LABEL="${GITHUB_SHA:0:7}"
+          fi
+
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/android-release.jks"
+            trap 'rm -f "$KEYSTORE_FILE"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+            ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE" ./gradlew :androidApp:assembleRelease --stacktrace
+            SRC_APK="androidApp/build/outputs/apk/release/androidApp-release.apk"
+            APK_NAME="Hatsunemify-${VERSION_LABEL}-android.apk"
+            IS_SIGNED="true"
+          else
+            echo "::warning::Android release signing secrets are not configured; falling back to installable Debug APK."
+            ./gradlew :androidApp:assembleDebug --stacktrace
+            SRC_APK="androidApp/build/outputs/apk/debug/androidApp-debug.apk"
+            APK_NAME="Hatsunemify-${VERSION_LABEL}-android-debug.apk"
+            IS_SIGNED="false"
+          fi
+
+          test -f "$SRC_APK"
+          cp "$SRC_APK" "dist/android/${APK_NAME}"
+          (cd dist/android && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_signed_release=${IS_SIGNED}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/android/*
+          if-no-files-found: error
+
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (Kotlin/Compose toolchains)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "25"
+
+      - name: Set up JDK 21 (Gradle daemon)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build WebAssembly distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :webApp:wasmJsBrowserDistribution --stacktrace
+          DIST_DIR="webApp/build/dist/wasmJs/productionExecutable"
+          test -f "${DIST_DIR}/index.html"
+          test -f "${DIST_DIR}/webApp.js"
+          test -f "${DIST_DIR}/favicon.ico"
+          test -f "${DIST_DIR}/worker/morphWorker.js"
+          touch "${DIST_DIR}/.nojekyll"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: webApp/build/dist/wasmJs/productionExecutable
+
+  deploy-pages:
+    needs: build-web
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    needs: build-android
+    if: ${{ github.ref_type == 'tag' || inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist/android
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          IS_SIGNED_RELEASE: ${{ needs.build-android.outputs.is_signed_release }}
+          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          OWNER_LOWER="${OWNER,,}"
+          PAGES_URL="https://${OWNER_LOWER}.github.io/${REPO}/"
+
+          NOTES="$(printf 'Web version (GitHub Pages): %s\nAndroid APK: `%s`' "$PAGES_URL" "$APK_NAME")"
+          if [[ "$IS_SIGNED_RELEASE" != "true" ]]; then
+            NOTES="$(printf '%s\n\n> Note: This APK is a debug-signed fallback build because Android release signing secrets were not configured.' "$NOTES")"
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/android/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/android/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes "$NOTES" \
+              --generate-notes
+          fi

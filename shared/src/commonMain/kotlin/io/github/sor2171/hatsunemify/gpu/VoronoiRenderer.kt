@@ -25,6 +25,8 @@ fun computeJfaSteps(width: Int, height: Int): IntArray {
 }
 
 interface VoronoiRenderer : AutoCloseable {
+    val backendName: String
+        get() = "WebGPU"
     val width: Int
     val height: Int
     val seedCount: Int

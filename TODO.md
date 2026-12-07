@@ -56,9 +56,9 @@
 - [x] **图片选图、解码与缩放**
   - [x] 统一文件选择（各平台原生 Picker：`OpenDocument` / `java.awt.FileDialog` / `<input type="file">`）
   - [x] 各平台图片解码与等比缩放（限制最大输入尺寸 `512px`，输出 `sidelen x sidelen` RGB 数据）
-- [ ] **本地持久化与 GIF 导出**
+- [x] **本地持久化与 GIF 导出**
   - [x] 保存用户生成的自定义预设：Desktop / Android 落盘（`.htsm` 二进制格式）；**Web 端直接使用 IndexedDB 存储二进制数据**（不使用 `LocalStorage`，避免 5MB 配额溢出）
-  - [ ] GIF 导出管线（调色板量化 + LZW 编码，或 Web 端桥接轻量 JS GIF 库）；渲染宽度保持 64 的倍数（如 `384x384` 或 `512x512`），复用离屏回读接口输出 RGBA 帧
+  - [x] GIF 导出管线（纯 KMP 5-5-5 直方图 Median Cut 调色板量化 + 8-bit LZW `GifEncoder`）；支持 `384x384`（64 像素对齐）导出、三端原生保存（Desktop `FileDialog` / Android SAF `CreateDocument` / Web `Blob` 下载），复用离屏回读接口输出 RGBA 帧
 
 ---
 
@@ -81,7 +81,7 @@
 ### 技术路线评估与决策
 - [x] **首选方案：`wgpu4k`（需通过 M0 三端 Spike 验证）**
   - [x] `commonMain` 统一对接 Desktop JVM（JDK 22+ FFM 调 `wgpu-native`）、Android（JNI 调原生 Vulkan 后端）、Web（浏览器 `navigator.gpu` WebGPU API）
-  - [ ] **Web 降级兜底**：WebGPU 不可用时（旧手机浏览器 / 低版本 WebView），优先给出明确提示（已在 `App.kt` 接入 `RendererInitState.Unavailable` 提示），后续 M4 按需在 `VoronoiRenderer` 下补一套 **WebGL2（GLSL ES 3.00）** 实现
+  - [x] **Web 降级兜底**：已在 `VoronoiRenderer` 下补齐 **WebGL2（GLSL ES 3.00）** 兜底渲染器（`WebGl2VoronoiRenderer`）与 `createBestVoronoiRenderer` 自动回退工厂；当 WebGPU 与 WebGL2 均不可用时给出明确提示（`RendererUnavailable`）
 - [ ] **备选方案：按平台原生实现（若 M0 Spike 发现 `wgpu4k` 在 Android 阻塞）**
   - [ ] 在 `VoronoiRenderer` 抽象下拆分：Android（GLES 3.0 / Vulkan C++ JNI）、Desktop（LWJGL / `wgpu-native`）、Web（WebGPU / WebGL2）
 
@@ -119,4 +119,4 @@ Compose Multiplatform 基于 Skia/Skiko 渲染 UI，而 `wgpu4k` / `wgpu-native`
 - [x] **M1（核心算法与物理引擎）**：在 `:core` 跑通 `heuristic`、`process_genetic`、`process_optimal` 与 `MorphSim`（含逻辑坐标系解耦与零分配 `head/next` 空间网格）单元测试；验证口径为：`heuristic` 与 `MorphSim` 单步物理数值与原 Rust 版精确对齐，`process_genetic` 输出合法全排列且总 cost 单调下降、收敛质量与原版相当
 - [x] **M2（JFA 渲染管线与 Compose 桥接）**：抽象 `VoronoiRenderer`，接入 4 个 `.wgsl` Pass、离屏缓冲状态机与跨平台 `ImageBitmap` 复用刷新；在 **Desktop / Android / Web 三端同步**渲染出内置 Hatsune Miku 变形动画并实测单帧回读耗时（`512x512` 实测：Desktop JVM 总耗时均值 `2.3 ms` / 回读均值 `0.9 ms`；Android AVD 16 Vulkan 总耗时均值 `8.4 ms` / 回读均值 `1.8 ms`；Web 端完成 `wasmJs` 打包与 `MutableRgbaImageBitmap`/`Int32Array` 回读验证）
 - [x] **M3（完整交互、Web Worker 与持久化）**：打通 `:webWorker` 后台计算（Transferable 传图 + `terminate()` 取消）与原生后台协程；完成 Compose 主界面、生成设置弹窗（Source/Target 选图与 `CropScale` 预览）、内置预设懒加载与本地持久化（Native 落盘 + Web IndexedDB）
-- [ ] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（64 像素对齐尺寸如 `384`/`512`）；补齐 Web 无 WebGPU 时的降级提示或 WebGL2 兜底渲染器
+- [x] **M4（GIF 导出与兼容性打磨）**：复用离屏回读能力完成三端 GIF 导出（`384x384` 64 像素对齐尺寸，纯 KMP Median Cut + LZW 编码与三端保存）；补齐 Web 无 WebGPU 时的 WebGL2（GLSL ES 3.00）兜底渲染器与不可用提示（已通过 `:core:jvmTest`/`:core:wasmJsBrowserTest`、`:shared:jvmTest`/`:shared:testAndroidHostTest`/`:shared:wasmJsBrowserTest`、`:androidApp:compileDebugKotlin` 及 `:webApp:wasmJsBrowserProductionWebpack` 验证）

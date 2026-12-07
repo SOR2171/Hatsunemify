@@ -19,8 +19,17 @@ dependencies {
     debugImplementation(libs.compose.uiTooling)
 }
 
+val releaseStoreFilePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
-    namespace = "io.github.sor2171.hatsunemify"
+    namespace = AppConfig.PACKAGE_ID
     compileSdk {
         version = release(libs.versions.android.compileSdk.get().toInt()) {
             minorApiLevel = libs.versions.android.compileSdkMinor.get().toInt()
@@ -28,19 +37,32 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.sor2171.hatsunemify"
+        applicationId = AppConfig.PACKAGE_ID
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = AppConfig.VERSION_CODE
+        versionName = AppConfig.VERSION_NAME
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -54,5 +76,19 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val taskName = "generate${variant.name.replaceFirstChar { it.uppercase() }}LauncherIcons"
+        val iconTask = tasks.register<GenerateAndroidLauncherIconsTask>(taskName) {
+            foregroundXml.set(layout.projectDirectory.file("src/main/res/drawable-v24/ic_launcher_foreground.xml"))
+            colorsXml.set(layout.projectDirectory.file("src/main/res/values/colors.xml"))
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(
+            iconTask,
+            GenerateAndroidLauncherIconsTask::outputDir,
+        )
     }
 }
