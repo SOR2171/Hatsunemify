@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
