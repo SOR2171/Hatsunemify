@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.milliseconds
 
 data class GifExportConfig(
     val width: Int = 384,
@@ -21,6 +22,7 @@ data class GifExportConfig(
     val startHoldCs: Int = 40,
     val endHoldCs: Int = 120,
     val maxBytes: Int = 10 * 1024 * 1024,
+    val loopCount: Int = -1,
 ) {
     init {
         require(width > 0 && height > 0) {
@@ -65,7 +67,7 @@ suspend fun exportMorphGif(
         width = config.width,
         height = config.height,
         paletteRgb = palette.paletteRgb,
-        loopCount = 0,
+        loopCount = config.loopCount,
     )
     val frameRgba = ByteArray(renderer.totalBytes)
     val indexed = ByteArray(config.width * config.height)
@@ -116,7 +118,7 @@ suspend fun exportMorphGif(
         }
 
         // Yield to event loop so Compose UI progress & cancel button remain responsive (especially on WasmJS).
-        delay(1)
+        delay(1.milliseconds)
     }
 
     return encoder.finish()
