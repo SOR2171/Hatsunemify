@@ -2,6 +2,8 @@
 
 (简体中文 / [English](README_en.md))
 
+**在线体验（GitHub Pages）**：[https://sor2171.github.io/Hatsunemify/](https://sor2171.github.io/Hatsunemify/)
+
 ## 概述
 
 **Hatsunemify** 是一个基于 Kotlin Multiplatform（KMP）与 Compose Multiplatform 构建的跨平台像素变形应用，灵感与核心算法源自 [obamify](https://github.com/Spu7Nix/obamify)。它可以将任意输入图片通过像素最优/启发式重排与基于跳洪算法（JFA）的 Voronoi 流体粒子模拟，平滑变形为初音未来（Hatsune Miku）或任意自定义目标图像。

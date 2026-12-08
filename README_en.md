@@ -2,6 +2,8 @@
 
 ([简体中文](README.md) / English)
 
+**Live Demo (GitHub Pages)**: [https://sor2171.github.io/Hatsunemify/](https://sor2171.github.io/Hatsunemify/)
+
 ## Overview
 
 **Hatsunemify** is a cross-platform pixel-morphing application built with Kotlin Multiplatform (KMP) and Compose Multiplatform, inspired by and ported from [obamify](https://github.com/Spu7Nix/obamify). It transforms any input image into Hatsune Miku (or any custom target image) via pixel matching optimization and a Jump Flooding Algorithm (JFA) Voronoi fluid particle simulation.
