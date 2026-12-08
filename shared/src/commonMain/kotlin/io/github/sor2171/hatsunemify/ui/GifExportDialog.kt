@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,7 +35,27 @@ sealed interface GifExportUiState {
         val fileName: String,
         val bytes: ByteArray,
         val savedMessage: String? = null,
-    ) : GifExportUiState
+    ) : GifExportUiState {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other == null || this::class != other::class) return false
+
+            other as Ready
+
+            if (fileName != other.fileName) return false
+            if (!bytes.contentEquals(other.bytes)) return false
+            if (savedMessage != other.savedMessage) return false
+
+            return true
+        }
+
+        override fun hashCode(): Int {
+            var result = fileName.hashCode()
+            result = 31 * result + bytes.contentHashCode()
+            result = 31 * result + savedMessage.hashCode()
+            return result
+        }
+    }
 
     data class Error(
         val message: String,
@@ -62,8 +83,10 @@ fun GifExportDialog(
     ) {
         Surface(
             modifier = Modifier
+                .padding(16.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
-                .widthIn(max = 360.dp),
+                .heightIn(max = 840.dp),
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 6.dp,
         ) {

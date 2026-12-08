@@ -1,28 +1,40 @@
 package io.github.sor2171.hatsunemify
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContentPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -47,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -70,9 +84,12 @@ import io.github.sor2171.hatsunemify.platform.rememberGifSaver
 import io.github.sor2171.hatsunemify.platform.rememberPresetStorage
 import io.github.sor2171.hatsunemify.resources.DefaultAssets
 import io.github.sor2171.hatsunemify.sim.MorphSim
+import io.github.sor2171.hatsunemify.ui.GalleryColors
 import io.github.sor2171.hatsunemify.ui.GenerationSettingsDialog
 import io.github.sor2171.hatsunemify.ui.GifExportDialog
 import io.github.sor2171.hatsunemify.ui.GifExportUiState
+import io.github.sor2171.hatsunemify.ui.HatsunemifyIcons
+import io.github.sor2171.hatsunemify.ui.HatsunemifyTheme
 import io.github.sor2171.hatsunemify.ui.MorphProgressDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -85,14 +102,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 @Composable
 @Preview
 fun App() {
-    MaterialTheme {
+    HatsunemifyTheme {
         val renderConfig = remember {
             VoronoiRenderConfig(width = 512, height = 512, stagingBufferCount = 2)
         }
@@ -126,11 +145,14 @@ fun App() {
         var renderTrigger by remember { mutableLongStateOf(0L) }
         var presetLoading by remember { mutableStateOf(false) }
         var telemetryText by remember { mutableStateOf("Initializing GPU JFA renderer...") }
+        var shortTelemetry by remember { mutableStateOf("Initializing...") }
+        var showTelemetryMenu by remember { mutableStateOf(false) }
         var renderJob by remember { mutableStateOf<Job?>(null) }
 
         var defaultTarget by remember { mutableStateOf<RgbImage?>(null) }
         var defaultWeights by remember { mutableStateOf<WeightMap?>(null) }
         var showSettingsDialog by remember { mutableStateOf(false) }
+        var pendingDeletePreset by remember { mutableStateOf<PresetSummary?>(null) }
         var generationJob by remember { mutableStateOf<Job?>(null) }
         var generatingName by remember { mutableStateOf("") }
         var generationProgress by remember { mutableFloatStateOf(0f) }
@@ -159,7 +181,7 @@ fun App() {
 
         val disposedRef = remember { booleanArrayOf(false) }
         val posSnapshotPool = remember { ArrayDeque<FloatArray>(4) }
-        var lastSnapshotSize by remember { mutableStateOf(0) }
+        var lastSnapshotSize by remember { mutableIntStateOf(0) }
 
         fun acquirePositionSnapshot(source: FloatArray): FloatArray {
             if (lastSnapshotSize != source.size) {
@@ -182,6 +204,58 @@ fun App() {
             }
         }
 
+        fun startGifExport() {
+            val ready = initState as? RendererReady ?: return
+            val preset = activePreset ?: return
+            val exportReversed = reversed
+            val config = GifExportConfig()
+            gifExportState = GifExportUiState.Encoding(0, config.totalFrames)
+            gifExportJob = uiScope.launch {
+                try {
+                    val activeRenderJob = renderJob
+                    renderJob = null
+                    activeRenderJob?.cancelAndJoin()
+                    if (supportsPipelinedAsyncReadback) {
+                        delay(50.milliseconds)
+                    }
+                    val bytes = exportMorphGif(
+                        preset = preset,
+                        reversed = exportReversed,
+                        renderer = ready.renderer,
+                        gpuDispatcher = gpuDispatcher,
+                        config = config,
+                        onProgress = { current, total ->
+                            gifExportState = GifExportUiState.Encoding(current, total)
+                        },
+                    )
+                    gifExportState = GifExportUiState.Ready(
+                        fileName = buildGifFileName(preset.inner.name, exportReversed),
+                        bytes = bytes,
+                    )
+                } catch (ce: CancellationException) {
+                    gifExportState = GifExportUiState.Idle
+                    throw ce
+                } catch (t: Throwable) {
+                    gifExportState = GifExportUiState.Error(
+                        t.message ?: t::class.simpleName ?: "Unknown GIF export error",
+                    )
+                } finally {
+                    gifExportJob = null
+                }
+            }
+        }
+
+        val controlsEnabled = !presetLoading &&
+                generationJob == null &&
+                gifExportState == GifExportUiState.Idle
+
+        val canExportGif = initState is RendererReady &&
+                activePreset != null &&
+                sim != null &&
+                controlsEnabled
+
+        val canControlPlayback = sim != null && !presetLoading && !isExportingGif
+
         // Load saved custom preset summaries on startup
         LaunchedEffect(presetStorage) {
             runCatching {
@@ -189,7 +263,8 @@ fun App() {
             }.onSuccess { loaded ->
                 customPresets = loaded
             }.onFailure { err ->
-                errorBanner = "Failed to load saved presets: ${err.message ?: err::class.simpleName}"
+                errorBanner =
+                    "Failed to load saved presets: ${err.message ?: err::class.simpleName}"
             }
         }
 
@@ -202,27 +277,31 @@ fun App() {
                     defaultTarget = target
                     defaultWeights = weights
                 }.onFailure { err ->
-                    errorBanner = "Failed to load default target: ${err.message ?: err::class.simpleName}"
+                    errorBanner =
+                        "Failed to load default target: ${err.message ?: err::class.simpleName}"
                 }
             }
         }
 
-        // Initialize headless GPU Voronoi renderer once on gpuDispatcher (WebGPU with WebGL2 fallback on Web)
+        // Initialize headless GPU Voronoi renderer once on gpuDispatcher
         LaunchedEffect(renderConfig) {
             try {
                 val created = withContext(gpuDispatcher) {
                     createBestVoronoiRenderer(renderConfig)
                 }
                 initState = if (created == null) {
+                    shortTelemetry = "Renderer N/A"
                     RendererUnavailable(
                         "Neither WebGPU nor WebGL2 graphics backend is available on this browser or device.",
                     )
                 } else {
+                    shortTelemetry = created.backendName
                     RendererReady(created)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                shortTelemetry = "Init Error"
                 initState = RendererUnavailable(
                     t.message ?: t::class.simpleName ?: "Unknown GPU renderer error",
                 )
@@ -246,7 +325,7 @@ fun App() {
             }
         }
 
-        // Lazy single-preset loading: only decode and upload the selected preset
+        // Lazy single-preset loading
         LaunchedEffect(initState, selectedSummary) {
             val ready = initState as? RendererReady ?: return@LaunchedEffect
             presetLoading = true
@@ -320,6 +399,7 @@ fun App() {
                     presentedSinceMark = 0
                     lastTelemetryMark = TimeSource.Monotonic.markNow()
                 }
+                shortTelemetry = "${renderer.backendName} · ${fps.roundToInt()} FPS"
                 telemetryText = buildString {
                     append(renderer.backendName)
                     append(" | ")
@@ -384,7 +464,8 @@ fun App() {
                                 },
                                 onError = { err ->
                                     releasePositionSnapshot(snapshot)
-                                    telemetryText = "Render error: ${err.message ?: err::class.simpleName}"
+                                    telemetryText =
+                                        "Render error: ${err.message ?: err::class.simpleName}"
                                 },
                             )
                             if (submitted) {
@@ -421,7 +502,8 @@ fun App() {
                                 } catch (t: Throwable) {
                                     withContext(Dispatchers.Main) {
                                         releasePositionSnapshot(snapshot)
-                                        telemetryText = "Render error: ${t.message ?: t::class.simpleName}"
+                                        telemetryText =
+                                            "Render error: ${t.message ?: t::class.simpleName}"
                                         inFlightSyncReadback = false
                                     }
                                 }
@@ -436,288 +518,395 @@ fun App() {
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .safeContentPadding()
-                    .fillMaxSize()
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxSize(),
             ) {
-                // Top bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Hatsunemify",
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+                val isWide = maxWidth >= 820.dp
+
+                if (isWide) {
+                    // Wide Gallery Layout (Desktop / Web)
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = { showSettingsDialog = true },
-                            enabled = generationJob == null && gifExportState == GifExportUiState.Idle,
+                        // Left Gallery Stage
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            Text("+ New Morph")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val ready = initState as? RendererReady ?: return@OutlinedButton
-                                val preset = activePreset ?: return@OutlinedButton
-                                val exportReversed = reversed
-                                val config = GifExportConfig()
-                                gifExportState = GifExportUiState.Encoding(0, config.totalFrames)
-                                gifExportJob = uiScope.launch {
-                                    try {
-                                        val activeRenderJob = renderJob
-                                        renderJob = null
-                                        activeRenderJob?.cancelAndJoin()
-                                        if (supportsPipelinedAsyncReadback) {
-                                            delay(50)
-                                        }
-                                        val bytes = exportMorphGif(
-                                            preset = preset,
-                                            reversed = exportReversed,
-                                            renderer = ready.renderer,
-                                            gpuDispatcher = gpuDispatcher,
-                                            config = config,
-                                            onProgress = { current, total ->
-                                                gifExportState = GifExportUiState.Encoding(current, total)
-                                            },
-                                        )
-                                        gifExportState = GifExportUiState.Ready(
-                                            fileName = buildGifFileName(preset.inner.name, exportReversed),
-                                            bytes = bytes,
-                                        )
-                                    } catch (ce: CancellationException) {
-                                        gifExportState = GifExportUiState.Idle
-                                        throw ce
-                                    } catch (t: Throwable) {
-                                        gifExportState = GifExportUiState.Error(
-                                            t.message ?: t::class.simpleName ?: "Unknown GIF export error",
-                                        )
-                                    } finally {
-                                        gifExportJob = null
-                                    }
-                                }
-                            },
-                            enabled = initState is RendererReady &&
-                                activePreset != null &&
-                                sim != null &&
-                                !presetLoading &&
-                                generationJob == null &&
-                                gifExportState == GifExportUiState.Idle,
-                        ) {
-                            Text(if (reversed) "Save Reverse GIF" else "Save GIF")
-                        }
-                        if (!selectedSummary.isBuiltIn) {
-                            OutlinedButton(
-                                onClick = {
-                                    val toDelete = selectedSummary
-                                    uiScope.launch {
-                                        runCatching {
-                                            presetStorage.deleteCustomPreset(toDelete.id)
-                                            presetCache.remove(toDelete.cacheKey())
-                                            customPresets = customPresets.filterNot { it.id == toDelete.id }
-                                            selectedSummary = builtInSummaries.first()
-                                        }.onFailure { err ->
-                                            errorBanner = "Delete failed: ${err.message ?: err::class.simpleName}"
-                                        }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BrandHeader()
+                                TelemetryBadge(
+                                    shortText = shortTelemetry,
+                                    fullText = telemetryText,
+                                    expanded = showTelemetryMenu,
+                                    onToggle = { showTelemetryMenu = !showTelemetryMenu },
+                                    onDismiss = { showTelemetryMenu = false },
+                                )
+                            }
+
+                            if (errorBanner != null) {
+                                ErrorBannerCard(
+                                    message = errorBanner!!,
+                                    onDismiss = { errorBanner = null },
+                                )
+                            }
+
+                            GalleryCanvasFrame(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                maxSideDp = 620,
+                                initState = initState,
+                                mutableBitmap = mutableBitmap,
+                                frameVersion = frameVersion,
+                                presetLoading = presetLoading,
+                                isPlaying = isPlaying,
+                                canTogglePlayback = canControlPlayback,
+                                onTogglePlayback = { isPlaying = !isPlaying },
+                            )
+
+                            PlaybackCapsuleDock(
+                                isPlaying = isPlaying,
+                                reversed = reversed,
+                                enabled = canControlPlayback,
+                                onPlayPause = { isPlaying = !isPlaying },
+                                onReplay = {
+                                    sim?.let {
+                                        it.reset(reversed)
+                                        renderTrigger++
                                     }
                                 },
-                                enabled = !presetLoading &&
-                                    generationJob == null &&
-                                    gifExportState == GifExportUiState.Idle,
+                                onToggleReverse = {
+                                    sim?.let {
+                                        reversed = !reversed
+                                        it.switch()
+                                        renderTrigger++
+                                    }
+                                },
+                            )
+                        }
+
+                        // Right Gallery Sidebar Panel
+                        Surface(
+                            modifier = Modifier
+                                .width(304.dp)
+                                .fillMaxHeight(),
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 2.dp,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                Text("Delete")
+                                Button(
+                                    onClick = { showSettingsDialog = true },
+                                    enabled = generationJob == null && gifExportState == GifExportUiState.Idle,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HatsunemifyIcons.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "New Morph",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Presets",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "${allPresetSummaries.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(
+                                                horizontal = 8.dp,
+                                                vertical = 2.dp
+                                            ),
+                                        )
+                                    }
+                                }
+
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(
+                                        items = allPresetSummaries,
+                                        key = { it.cacheKey() },
+                                    ) { summary ->
+                                        PresetSidebarCard(
+                                            summary = summary,
+                                            selected = summary == selectedSummary,
+                                            enabled = controlsEnabled,
+                                            onSelect = { selectedSummary = summary },
+                                            onRequestDelete = { pendingDeletePreset = summary },
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                FilledTonalButton(
+                                    onClick = { startGifExport() },
+                                    enabled = canExportGif,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HatsunemifyIcons.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (reversed) "Save Reverse GIF" else "Save GIF",
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-
-                if (errorBanner != null) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
+                } else {
+                    // Compact Portrait Layout (Android / Narrow Web)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = errorBanner!!,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
+                            BrandHeader(compact = true)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { showSettingsDialog = true },
+                                    enabled = generationJob == null && gifExportState == GifExportUiState.Idle,
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp,
+                                        vertical = 8.dp
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HatsunemifyIcons.Add,
+                                        contentDescription = "New Morph",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("New", style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = { startGifExport() },
+                                    enabled = canExportGif,
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp,
+                                        vertical = 8.dp
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = HatsunemifyIcons.Download,
+                                        contentDescription = "Save GIF",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("GIF", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+
+                        if (errorBanner != null) {
+                            ErrorBannerCard(
+                                message = errorBanner!!,
+                                onDismiss = { errorBanner = null },
                             )
-                            TextButton(onClick = { errorBanner = null }) {
-                                Text("Dismiss")
-                            }
                         }
-                    }
-                }
 
-                // Preset selector row (built-ins + saved custom presets, lazy loaded on demand)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    for (summary in allPresetSummaries) {
-                        val selected = summary == selectedSummary
-                        val enabled = !presetLoading &&
-                            generationJob == null &&
-                            gifExportState == GifExportUiState.Idle
-                        if (selected) {
-                            Button(
-                                onClick = {},
-                                enabled = enabled,
-                            ) {
-                                Text(summary.name)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { selectedSummary = summary },
-                                enabled = enabled,
-                            ) {
-                                Text(summary.name)
-                            }
-                        }
-                    }
-                }
+                        GalleryCanvasFrame(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            maxSideDp = 520,
+                            initState = initState,
+                            mutableBitmap = mutableBitmap,
+                            frameVersion = frameVersion,
+                            presetLoading = presetLoading,
+                            isPlaying = isPlaying,
+                            canTogglePlayback = canControlPlayback,
+                            onTogglePlayback = { isPlaying = !isPlaying },
+                        )
 
-                // Morph Canvas Stage
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when (val state = initState) {
-                        RendererInitializing -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                        PlaybackCapsuleDock(
+                            isPlaying = isPlaying,
+                            reversed = reversed,
+                            enabled = canControlPlayback,
+                            onPlayPause = { isPlaying = !isPlaying },
+                            onReplay = {
+                                sim?.let {
+                                    it.reset(reversed)
+                                    renderTrigger++
+                                }
+                            },
+                            onToggleReverse = {
+                                sim?.let {
+                                    reversed = !reversed
+                                    it.switch()
+                                    renderTrigger++
+                                }
+                            },
+                        )
+
+                        // Bottom horizontal preset gallery strip
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                CircularProgressIndicator()
                                 Text(
-                                    text = "Initializing WebGPU JFA pipeline...",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = "Presets",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TelemetryBadge(
+                                    shortText = shortTelemetry,
+                                    fullText = telemetryText,
+                                    expanded = showTelemetryMenu,
+                                    onToggle = { showTelemetryMenu = !showTelemetryMenu },
+                                    onDismiss = { showTelemetryMenu = false },
                                 )
                             }
-                        }
-                        is RendererUnavailable -> {
-                            Card(
-                                modifier = Modifier.padding(20.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                ),
+
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "Graphics Renderer Unavailable",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                    Text(
-                                        text = "${state.reason}\nPlease use a browser or device with WebGPU or WebGL2 enabled.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                }
-                            }
-                        }
-                        is RendererReady -> {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val version = frameVersion
-                                if (version > 0L) {
-                                    drawImage(
-                                        image = mutableBitmap.imageBitmap,
-                                        dstSize = IntSize(
-                                            width = size.width.toInt().coerceAtLeast(1),
-                                            height = size.height.toInt().coerceAtLeast(1),
-                                        ),
-                                        filterQuality = FilterQuality.Low,
+                                items(
+                                    items = allPresetSummaries,
+                                    key = { it.cacheKey() },
+                                ) { summary ->
+                                    PresetChipCard(
+                                        summary = summary,
+                                        selected = summary == selectedSummary,
+                                        enabled = controlsEnabled,
+                                        onSelect = { selectedSummary = summary },
+                                        onRequestDelete = { pendingDeletePreset = summary },
                                     )
                                 }
                             }
                         }
                     }
                 }
-
-                // Playback controls
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = { isPlaying = !isPlaying },
-                        enabled = sim != null && !presetLoading && !isExportingGif,
-                    ) {
-                        Text(if (isPlaying) "Pause" else "Play")
-                    }
-
-                    FilledTonalButton(
-                        onClick = {
-                            sim?.let {
-                                it.reset(reversed)
-                                renderTrigger++
-                            }
-                        },
-                        enabled = sim != null && !presetLoading && !isExportingGif,
-                    ) {
-                        Text("Replay")
-                    }
-
-                    FilledTonalButton(
-                        onClick = {
-                            sim?.let {
-                                reversed = !reversed
-                                it.switch()
-                                renderTrigger++
-                            }
-                        },
-                        enabled = sim != null && !presetLoading && !isExportingGif,
-                        colors = if (reversed) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            )
-                        } else {
-                            ButtonDefaults.filledTonalButtonColors()
-                        },
-                    ) {
-                        Text(if (reversed) "Reverse: ON" else "Reverse: OFF")
-                    }
-                }
-
-                Text(
-                    text = telemetryText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
             }
+        }
+
+        // Delete confirmation dialog
+        val deleteTarget = pendingDeletePreset
+        if (deleteTarget != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeletePreset = null },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = "Delete Preset?",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Remove \"${deleteTarget.name}\" from saved presets? This cannot be undone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingDeletePreset = null
+                            uiScope.launch {
+                                runCatching {
+                                    presetStorage.deleteCustomPreset(deleteTarget.id)
+                                    presetCache.remove(deleteTarget.cacheKey())
+                                    customPresets =
+                                        customPresets.filterNot { it.id == deleteTarget.id }
+                                    if (selectedSummary.id == deleteTarget.id && !selectedSummary.isBuiltIn) {
+                                        selectedSummary = builtInSummaries.first()
+                                    }
+                                }.onFailure { err ->
+                                    errorBanner =
+                                        "Delete failed: ${err.message ?: err::class.simpleName}"
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Text("Delete")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeletePreset = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
 
         if (showSettingsDialog) {
@@ -736,9 +925,10 @@ fun App() {
                             val dTarget = defaultTarget ?: DefaultAssets.loadDefaultTarget().also {
                                 defaultTarget = it
                             }
-                            val dWeights = defaultWeights ?: DefaultAssets.loadDefaultWeights().also {
-                                defaultWeights = it
-                            }
+                            val dWeights =
+                                defaultWeights ?: DefaultAssets.loadDefaultWeights().also {
+                                    defaultWeights = it
+                                }
                             val resolved = withContext(Dispatchers.Default) {
                                 settings.resolveImages(sourceImage, dTarget, dWeights)
                             }
@@ -747,11 +937,18 @@ fun App() {
                                     is ProgressMessage.Progress -> {
                                         generationProgress = msg.fraction
                                     }
+
                                     is ProgressMessage.Preview -> {
                                         generationPreview = RgbImage(msg.width, msg.height, msg.rgb)
                                     }
+
                                     is ProgressMessage.Done -> {
-                                        val newId = "morph_${++customIdCounter}_${Random.nextInt(100000, 999999)}"
+                                        val newId = "morph_${++customIdCounter}_${
+                                            Random.nextInt(
+                                                100000,
+                                                999999
+                                            )
+                                        }"
                                         val saved = SavedPreset(id = newId, preset = msg.preset)
                                         presetStorage.saveCustomPreset(saved)
                                         val summary = PresetSummary(
@@ -760,17 +957,20 @@ fun App() {
                                             isBuiltIn = false,
                                         )
                                         presetCache[summary.cacheKey()] = msg.preset
-                                        customPresets = listOf(summary) + customPresets.filterNot { it.id == newId }
+                                        customPresets =
+                                            listOf(summary) + customPresets.filterNot { it.id == newId }
                                         isPlaying = true
                                         selectedSummary = summary
                                     }
+
                                     ProgressMessage.Cancelled -> Unit
                                 }
                             }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (t: Throwable) {
-                            errorBanner = "Morph generation failed: ${t.message ?: t::class.simpleName}"
+                            errorBanner =
+                                "Morph generation failed: ${t.message ?: t::class.simpleName}"
                         } finally {
                             generationJob = null
                             generationPreview = null
@@ -806,12 +1006,540 @@ fun App() {
     }
 }
 
+@Composable
+private fun BrandHeader(compact: Boolean = false) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            modifier = Modifier.size(if (compact) 32.dp else 36.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, GalleryColors.MikuAqua.copy(alpha = 0.6f)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = "H",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+        Column {
+            Text(
+                text = "Hatsunemify",
+                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            if (!compact) {
+                Text(
+                    text = "Particle Morph Gallery",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryBadge(
+    shortText: String,
+    fullText: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box {
+        Surface(
+            onClick = onToggle,
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(GalleryColors.MikuTeal),
+                )
+                Text(
+                    text = shortText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Renderer Telemetry",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = fullText,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryCanvasFrame(
+    modifier: Modifier,
+    maxSideDp: Int,
+    initState: RendererInitState,
+    mutableBitmap: MutableRgbaImageBitmap,
+    frameVersion: Long,
+    presetLoading: Boolean,
+    isPlaying: Boolean,
+    canTogglePlayback: Boolean,
+    onTogglePlayback: () -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        val frameSide = minOf(maxWidth, maxHeight, maxSideDp.dp).coerceAtLeast(160.dp)
+        Surface(
+            modifier = Modifier.size(frameSide),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 3.dp,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(GalleryColors.DarkStage)
+                    .clickable(enabled = canTogglePlayback) { onTogglePlayback() },
+                contentAlignment = Alignment.Center,
+            ) {
+                when (initState) {
+                    RendererInitializing -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(color = GalleryColors.MikuAqua)
+                            Text(
+                                text = "Initializing GPU JFA pipeline...",
+                                color = Color.White.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+
+                    is RendererUnavailable -> {
+                        Card(
+                            modifier = Modifier.padding(20.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Graphics Renderer Unavailable",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Text(
+                                    text = "${initState.reason}\nPlease use a browser or device with WebGPU or WebGL2 enabled.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+
+                    is RendererReady -> {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            if (frameVersion > 0L) {
+                                drawImage(
+                                    image = mutableBitmap.imageBitmap,
+                                    dstSize = IntSize(
+                                        width = size.width.toInt().coerceAtLeast(1),
+                                        height = size.height.toInt().coerceAtLeast(1),
+                                    ),
+                                    filterQuality = FilterQuality.Low,
+                                )
+                            }
+                        }
+
+                        if (!isPlaying && !presetLoading) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(12.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xB812161A),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        horizontal = 10.dp,
+                                        vertical = 5.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = HatsunemifyIcons.Pause,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Paused",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (presetLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0x5512161A)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    shadowElevation = 4.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = 16.dp,
+                                            vertical = 10.dp
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = "Loading preset...",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackCapsuleDock(
+    isPlaying: Boolean,
+    reversed: Boolean,
+    enabled: Boolean,
+    onPlayPause: () -> Unit,
+    onReplay: () -> Unit,
+    onToggleReverse: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onPlayPause,
+                enabled = enabled,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) HatsunemifyIcons.Pause else HatsunemifyIcons.Play,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isPlaying) "Pause" else "Play")
+            }
+
+            FilledTonalButton(
+                onClick = onReplay,
+                enabled = enabled,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(
+                    imageVector = HatsunemifyIcons.Replay,
+                    contentDescription = "Replay",
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Replay")
+            }
+
+            FilledTonalButton(
+                onClick = onToggleReverse,
+                enabled = enabled,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                colors = if (reversed) {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+            ) {
+                Icon(
+                    imageVector = HatsunemifyIcons.Reverse,
+                    contentDescription = "Reverse",
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (reversed) "Reverse ON" else "Reverse")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetSidebarCard(
+    summary: PresetSummary,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        onClick = { if (!selected) onSelect() },
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(34.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                border = if (selected) null else BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = summary.name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = summary.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (summary.isBuiltIn) "Built-in" else "Custom",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+
+            if (!summary.isBuiltIn) {
+                IconButton(
+                    onClick = onRequestDelete,
+                    enabled = enabled,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = HatsunemifyIcons.Delete,
+                        contentDescription = "Delete ${summary.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetChipCard(
+    summary: PresetSummary,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    Surface(
+        onClick = { if (!selected) onSelect() },
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = 12.dp,
+                end = if (!summary.isBuiltIn && selected) 4.dp else 12.dp,
+                top = 8.dp,
+                bottom = 8.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = summary.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            if (!summary.isBuiltIn && selected) {
+                IconButton(
+                    onClick = onRequestDelete,
+                    enabled = enabled,
+                    modifier = Modifier.size(24.dp),
+                ) {
+                    Icon(
+                        imageVector = HatsunemifyIcons.Delete,
+                        contentDescription = "Delete ${summary.name}",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBannerCard(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = HatsunemifyIcons.Close,
+                    contentDescription = "Dismiss",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
 private fun PresetSummary.cacheKey(): String =
     if (isBuiltIn) "builtin:$id" else "custom:$id"
 
 private fun formatTenths(value: Double): String {
     val scaled = (value * 10.0).roundToInt()
     val whole = scaled / 10
-    val frac = kotlin.math.abs(scaled % 10)
+    val frac = abs(scaled % 10)
     return "$whole.$frac"
 }

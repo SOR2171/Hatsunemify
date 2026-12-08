@@ -39,8 +39,8 @@ fun MorphProgressDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 360.dp),
+                .widthIn(max = 360.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 6.dp,
         ) {
