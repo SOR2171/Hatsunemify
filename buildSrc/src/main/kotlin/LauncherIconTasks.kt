@@ -214,3 +214,35 @@ abstract class GenerateWebIconsTask : DefaultTask() {
         )
     }
 }
+
+@CacheableTask
+abstract class GenerateReadmeLogoTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val foregroundXml: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val colorsXml: RegularFileProperty
+
+    @get:OutputFile
+    abstract val outputSvg: RegularFileProperty
+
+    @TaskAction
+    fun generate() {
+        val colors = IconRenderer.parseColors(colorsXml.get().asFile)
+        val vector = IconRenderer.parseVector(foregroundXml.get().asFile, colors)
+        val bgColor = colors["ic_launcher_background"] ?: Color(0xF2, 0xF8, 0xF8)
+
+        val svg = IconRenderer.renderSvg(
+            vector = vector,
+            bgColor = bgColor,
+            cropScale = 1.5, // 自适应图标 108 -> 72 的居中裁剪，不需要裁就改 1.0
+        )
+
+        outputSvg.get().asFile.apply {
+            parentFile?.mkdirs()
+            writeText(svg)
+        }
+    }
+}

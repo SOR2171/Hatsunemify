@@ -15,6 +15,8 @@ import java.nio.ByteOrder
 import javax.imageio.ImageIO
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
+import java.awt.geom.PathIterator
+import java.util.Locale
 
 internal object IconRenderer {
 
@@ -310,5 +312,66 @@ internal object IconRenderer {
             lastCmd = cmd
         }
         return path
+    }
+
+    fun renderSvg(
+    vector: VectorData,
+    bgColor: Color,
+    cropScale: Double = 1.5,
+    ): String {
+        val viewW = vector.vw / cropScale
+        val viewH = vector.vh / cropScale
+        val viewX = (vector.vw - viewW) / 2.0
+        val viewY = (vector.vh - viewH) / 2.0
+
+        val sb = StringBuilder()
+        sb.appendLine(
+            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fmt(viewX)} ${fmt(viewY)} ${fmt(viewW)} ${fmt(viewH)}">"""
+        )
+        sb.appendLine(
+            """  <rect x="${fmt(viewX)}" y="${fmt(viewY)}" width="${fmt(viewW)}" height="${fmt(viewH)}" fill="${toHex(bgColor)}"${opacityAttr(bgColor)} />"""
+        )
+        for (vp in vector.paths) {
+            val d = pathToSvgData(vp.path)
+            if (d.isNotEmpty()) {
+                sb.appendLine(
+                    """  <path d="$d" fill="${toHex(vp.fillColor)}"${opacityAttr(vp.fillColor)} />"""
+                )
+            }
+        }
+        sb.appendLine("</svg>")
+        return sb.toString()
+    }
+
+    private fun pathToSvgData(path: Path2D.Double): String {
+        val it = path.getPathIterator(null)
+        val coords = DoubleArray(6)
+        val sb = StringBuilder()
+        while (!it.isDone) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            when (it.currentSegment(coords)) {
+                PathIterator.SEG_MOVETO -> sb.append("M${fmt(coords[0])} ${fmt(coords[1])}")
+                PathIterator.SEG_LINETO -> sb.append("L${fmt(coords[0])} ${fmt(coords[1])}")
+                PathIterator.SEG_QUADTO -> sb.append(
+                    "Q${fmt(coords[0])} ${fmt(coords[1])} ${fmt(coords[2])} ${fmt(coords[3])}"
+                )
+                PathIterator.SEG_CUBICTO -> sb.append(
+                    "C${fmt(coords[0])} ${fmt(coords[1])} ${fmt(coords[2])} ${fmt(coords[3])} ${fmt(coords[4])} ${fmt(coords[5])}"
+                )
+                PathIterator.SEG_CLOSE -> sb.append('Z')
+            }
+            it.next()
+        }
+        return sb.toString()
+    }
+
+    private fun toHex(c: Color): String = "#%02X%02X%02X".format(Locale.US, c.red, c.green, c.blue)
+
+    private fun opacityAttr(c: Color): String =
+        if (c.alpha < 255) """ fill-opacity="${fmt(c.alpha / 255.0)}"""" else ""
+
+    private fun fmt(v: Double): String {
+        val s = String.format(Locale.US, "%.3f", v).trimEnd('0').trimEnd('.')
+        return if (s == "-0") "0" else s
     }
 }
